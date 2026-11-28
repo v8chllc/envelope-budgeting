@@ -1,0 +1,78 @@
+# Technical decisions
+
+## Stack and hosting
+
+The application uses Next.js App Router, TypeScript, Tailwind 4 with an indigo
+accent, PostgreSQL, Drizzle and Better Auth. Exact toolchain and dependency
+versions are committed in `mise.toml`, `package.json` and `pnpm-lock.yaml` so
+local and CI checks use the same stack. Vercel hosts `budget.v8ch.com`; Neon
+Free provides PostgreSQL and Resend delivers production mail. Local development
+uses Docker Compose PostgreSQL 17 and Mailpit, with published ports on loopback.
+These services support the application on free production plans without a
+separate authentication provider.
+
+## Configuration and sign-in
+
+Configuration is validated when a server operation first needs it. Builds do
+not require production settings or open database connections. Invalid settings
+produce a fixed error message without supplied values.
+
+The comma-separated email allowlist is normalized to exact email addresses.
+Missing, empty or whitespace-only admits nobody; wildcards and malformed entries
+are invalid. This is a single-user application, so only the configured address
+receives a sign-in link. The same allowlist guards user creation, session
+creation and page access, including previously created accounts and sessions.
+Requests for disallowed addresses return the same accepted response as allowed
+addresses, preventing account enumeration.
+
+Production requires an HTTPS application URL, Resend delivery and a nonempty
+Resend key. Local and test modes require a loopback HTTP URL and loopback
+Mailpit SMTP host and port. The auth secret must be at least 32 characters and
+must not start with `replace-`; the published default is rejected too. Runtime
+configuration reads only the documented setting names. `TEST_DATABASE_URL` is
+read only by tests and must name the disposable loopback test database before
+any connection or cleanup occurs.
+
+Magic links expire in five minutes, are stored using a SHA-256 token hash, and
+can be redeemed once. Sessions expire after seven days. Requests are limited
+to five per client IP per 60 seconds using database storage, so the limit is
+shared across instances. The real Better Auth handler implements these rules;
+integration tests exercise it against PostgreSQL with captured delivery.
+
+A delivery failure deletes that token before returning an error. Logs use only
+fixed failure fields and never include an address, URL, token, provider error or
+secret. Better Auth's general logger and Next's development request logging are
+disabled to prevent sensitive query strings from reaching logs.
+
+Both `/` and `/sign-in` read the session on the server. Anonymous or invalid
+sessions redirect from `/` to `/sign-in`; signed-in visitors go from
+`/sign-in` to `/`. Sign-out deletes the session through Better Auth, clears its
+cookie and returns to `/sign-in`. Server checks protect the data boundary;
+client state controls only the sign-in form's presentation.
+
+Only the five authentication tables exist: `user`, `session`, `account`,
+`verification` and `rate_limit`. They use adapter-compatible schema shapes and
+UTC-aware timestamps. Committed Drizzle migrations are run explicitly, never
+as part of an application build.
+
+## Financial data protection
+
+Provider encryption protects data at rest; no additional application-level
+encryption layer is used. Uploaded files are parsed in memory and never stored.
+Transformers retain only date, description and amount, never card or account
+numbers. These rules constrain future import work; this foundation contains no
+financial tables or upload feature.
+
+No real account data, issuer or Goodbudget export, transaction data, database
+dump or secret belongs in Git, fixtures, logs or screenshots. CSV files are
+ignored except synthetic fixtures under `tests/fixtures/`. `.env*` is ignored
+except the placeholder-only `.env.example`; database dumps and compressed SQL
+backups are ignored. Examples use made-up addresses on reserved domains.
+
+## Backups and migration safety
+
+Neon Free provides a six-hour restore window. Before each production migration,
+the sponsor takes a manual Neon snapshot. A migration runs by hand from a
+terminal using the direct connection string and must remain compatible with
+the previous deployment. This preserves recovery while automatic deploys and
+schema changes occur separately. See [deployment.md](deployment.md).
