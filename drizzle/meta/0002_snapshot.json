@@ -448,7 +448,7 @@
           "name": "card_name_unique",
           "columns": [
             {
-              "expression": "lower(\"name\")",
+              "expression": "budget_case_fold(\"name\") collate \"C\"",
               "asc": true,
               "isExpression": true,
               "nulls": "last"
@@ -504,7 +504,7 @@
           "name": "envelope_root_name_unique",
           "columns": [
             {
-              "expression": "lower(\"name\")",
+              "expression": "budget_case_fold(\"name\") collate \"C\"",
               "asc": true,
               "isExpression": true,
               "nulls": "last"
@@ -526,7 +526,7 @@
               "nulls": "last"
             },
             {
-              "expression": "lower(\"name\")",
+              "expression": "budget_case_fold(\"name\") collate \"C\"",
               "asc": true,
               "isExpression": true,
               "nulls": "last"
@@ -593,7 +593,7 @@
           "name": "folder_root_name_unique",
           "columns": [
             {
-              "expression": "lower(\"name\")",
+              "expression": "budget_case_fold(\"name\") collate \"C\"",
               "asc": true,
               "isExpression": true,
               "nulls": "last"
@@ -615,7 +615,7 @@
               "nulls": "last"
             },
             {
-              "expression": "lower(\"name\")",
+              "expression": "budget_case_fold(\"name\") collate \"C\"",
               "asc": true,
               "isExpression": true,
               "nulls": "last"

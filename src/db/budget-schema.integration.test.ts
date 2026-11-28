@@ -45,6 +45,10 @@ describe.sequential("budgeting schema on the migrated test database", () => {
     await insert("first", "ΟΣ");
     await expect(insert("second", "ος")).rejects.toMatchObject({ code: "23505" });
     await insert("third", "όσ");
+    await insert("plain", "x1");
+    await insert("circled", "x①");
+    await insert("sharp", "ß");
+    await insert("letters", "ss");
   });
 
   it.each(["folder", "envelope"])("refuses deletion of a folder referenced by a %s", async (kind) => {

@@ -48,7 +48,7 @@ export function CategoriesView({ folders, envelopes, editing, editingSnapshot, a
   onAdd?: Submit; onSave?: Submit; onEdit?: (item: Selection) => void; onDelete?: () => void; onCancel?: () => void;
 }) {
   const rows = budgetTree(folders, envelopes);
-  if (editingSnapshot && !rows.some((row) => row.id === editingSnapshot.id && row.kind === editingSnapshot.kind)) rows.push(editingSnapshot);
+  if (editingSnapshot && editing?.id === editingSnapshot.id && editing.kind === editingSnapshot.kind && !rows.some((row) => row.id === editingSnapshot.id && row.kind === editingSnapshot.kind)) rows.push(editingSnapshot);
   return <section>
     <p className="mb-6 max-w-3xl text-sm leading-6 text-slate-600">Categories are your envelopes. Folders only group them; nest them as deep as you like. Only categories take transactions.</p>
     <CategoryAddForm key={addKey} folders={folders} error={addError} pending={pending} onSubmit={onAdd} />
@@ -85,7 +85,7 @@ export function Categories(props: Props) {
     try {
       const result = await operation();
       if (result && "ok" in result) {
-        if (editingForm) setEditing(null); else setAddKey((key) => key + 1);
+        if (editingForm) { setEditing(null); setEditingSnapshot(null); } else setAddKey((key) => key + 1);
         router.refresh();
       } else {
         error(result && "error" in result ? result.error : "Refresh the page and try again.");
@@ -112,6 +112,6 @@ export function Categories(props: Props) {
       const row = budgetTree(props.folders, props.envelopes).find((entry) => entry.id === item.id && entry.kind === item.kind)!;
       const parentId = item.kind === "folder" ? props.folders.find((entry) => entry.id === item.id)!.parentFolderId : props.envelopes.find((entry) => entry.id === item.id)!.folderId;
       setEditingSnapshot({ ...row, parentId }); setEditing(item); setEditError(undefined);
-    }} onCancel={() => { setEditing(null); setEditError(undefined); }}
+    }} onCancel={() => { setEditing(null); setEditingSnapshot(null); setEditError(undefined); }}
     onDelete={() => { if (editing) { const selected = editing; void run(() => selected.kind === "folder" ? deleteFolder(selected.id) : deleteEnvelope(selected.id), true); } }} />;
 }

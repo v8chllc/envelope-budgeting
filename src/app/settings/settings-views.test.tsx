@@ -63,6 +63,15 @@ describe("Settings rendering", () => {
     expect(html).toMatch(/<form[\s\S]*<p role="alert"[^>]*>Refresh the page and try again\.<\/p><\/form>/);
   });
 
+  it.each(["folder", "envelope"] as const)("does not render an inactive missing %s snapshot", (kind) => {
+    const editingSnapshot = { kind, id: "gone", name: "Deleted", depth: 0, parentId: null };
+    for (const editing of [null, { kind, id: "other" }]) {
+      const html = renderToStaticMarkup(<CategoriesView folders={[]} envelopes={[]} editing={editing} editingSnapshot={editingSnapshot} />);
+      expect(text(html)).toContain("No categories yet.");
+      expect(text(html)).not.toContain("Deleted");
+    }
+  });
+
   it("renders exact Categories copy, add controls and the empty state", () => {
     const html = renderToStaticMarkup(<CategoriesView folders={[]} envelopes={[]} />);
     const copy = text(html);
