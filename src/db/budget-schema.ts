@@ -7,8 +7,8 @@ export const folder = pgTable("folder", {
   parentFolderId: text("parent_folder_id").references((): AnyPgColumn => folder.id, { onDelete: "restrict" }),
 }, (table) => [
   // Separate root and nested indexes make NULL parents unique as well.
-  uniqueIndex("folder_root_name_unique").on(sql`lower(${table.name})`).where(sql`${table.parentFolderId} is null`),
-  uniqueIndex("folder_sibling_name_unique").on(table.parentFolderId, sql`lower(${table.name})`).where(sql`${table.parentFolderId} is not null`),
+  uniqueIndex("folder_root_name_unique").on(sql`${table.name} collate "case_insensitive"`).where(sql`${table.parentFolderId} is null`),
+  uniqueIndex("folder_sibling_name_unique").on(table.parentFolderId, sql`${table.name} collate "case_insensitive"`).where(sql`${table.parentFolderId} is not null`),
   check("folder_name_valid", sql`length(btrim(${table.name})) > 0 and length(${table.name}) <= 100`),
 ]);
 
@@ -17,8 +17,8 @@ export const envelope = pgTable("envelope", {
   name: text("name").notNull(),
   folderId: text("folder_id").references(() => folder.id, { onDelete: "restrict" }),
 }, (table) => [
-  uniqueIndex("envelope_root_name_unique").on(sql`lower(${table.name})`).where(sql`${table.folderId} is null`),
-  uniqueIndex("envelope_folder_name_unique").on(table.folderId, sql`lower(${table.name})`).where(sql`${table.folderId} is not null`),
+  uniqueIndex("envelope_root_name_unique").on(sql`${table.name} collate "case_insensitive"`).where(sql`${table.folderId} is null`),
+  uniqueIndex("envelope_folder_name_unique").on(table.folderId, sql`${table.name} collate "case_insensitive"`).where(sql`${table.folderId} is not null`),
   check("envelope_name_valid", sql`length(btrim(${table.name})) > 0 and length(${table.name}) <= 100`),
 ]);
 
@@ -27,7 +27,7 @@ export const card = pgTable("card", {
   name: text("name").notNull(),
   format: text("format", { enum: ["amex", "chase"] }).notNull(),
 }, (table) => [
-  uniqueIndex("card_name_unique").on(sql`lower(${table.name})`),
+  uniqueIndex("card_name_unique").on(sql`${table.name} collate "case_insensitive"`),
   check("card_format_valid", sql`${table.format} in ('amex', 'chase')`),
   check("card_name_valid", sql`length(btrim(${table.name})) > 0 and length(${table.name}) <= 100`),
 ]);

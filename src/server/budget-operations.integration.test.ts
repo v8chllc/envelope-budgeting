@@ -11,7 +11,7 @@ import { parseServerConfig } from "./config";
 const state = vi.hoisted(() => ({ auth: undefined as unknown, config: undefined as unknown, headers: new Headers() }));
 vi.mock("server-only", () => ({}));
 vi.mock("./database", () => ({ getDatabase: () => database }));
-vi.mock("./auth", () => ({ getAuth: () => state.auth }));
+vi.mock("./auth", () => ({ getAuth: () => state.auth, getSettingsAuth: () => state.auth }));
 vi.mock("./env", () => ({ getServerConfig: () => state.config }));
 vi.mock("next/headers", () => ({ headers: async () => state.headers }));
 import { addCard, addEnvelope, addFolder, deleteCard, deleteEnvelope, deleteFolder, editCard, editEnvelope, editFolder, getBudgetTree, getCards } from "./budget-operations";
@@ -26,7 +26,8 @@ const environment = {
 };
 const config = parseServerConfig(environment);
 const links: string[] = [];
-state.auth = betterAuth(createAuthOptions(config, database, async (_email, url) => { links.push(url); }));
+const authOptions = createAuthOptions(config, database, async (_email, url) => { links.push(url); });
+state.auth = betterAuth({ ...authOptions, session: { ...authOptions.session, deferSessionRefresh: true } });
 state.config = config;
 beforeEach(async () => {
   await pool.query('TRUNCATE "envelope", "folder", "card", "session", "account", "user", "verification", "rate_limit" CASCADE');
@@ -155,6 +156,12 @@ describe.sequential("authenticated settings operations", () => {
     expect((await getBudgetTree())!.folders.filter((row) => row.parentFolderId === null)).toHaveLength(1);
   });
 
+  it("does not refresh an aged session when rejecting a mutation", async () => {
+    await signIn();
+    await pool.query(`update "session" set expires_at = now() + interval '1 day'`);
+    await unchanged(() => addCard({ name: "", format: "amex" }), { error: "Enter a name." });
+  });
+
   it.each(["anonymous", "invalid", "expired", "removed"])("returns no data and changes nothing for every operation with a %s session", async (mode) => {
     await signIn(); const { home, food, groceries, card } = await seed();
     if (mode === "anonymous") state.headers = new Headers();
@@ -166,6 +173,6 @@ describe.sequential("authenticated settings operations", () => {
       () => addFolder({ name: "New", parentFolderId: null }), () => editFolder(food.id, { name: "Changed", parentFolderId: null }), () => deleteFolder(home.id),
       () => addEnvelope({ name: "New", folderId: null }), () => editEnvelope(groceries.id, { name: "Changed", folderId: home.id }), () => deleteEnvelope(groceries.id),
       () => addCard({ name: "New", format: "chase" }), () => editCard(card.id, { name: "Changed", format: "chase" }), () => deleteCard(card.id),
-    ]) await unchanged(operation, null, true);
+    ]) await unchanged(operation, null);
   });
 });

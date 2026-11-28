@@ -3,7 +3,7 @@ export type Envelope = { id: string; name: string; folderId: string | null };
 export type TreeRow = { kind: "folder" | "envelope"; id: string; name: string; depth: number };
 
 export function compareNames(a: { name: string }, b: { name: string }): number {
-  return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+  return a.name.toLowerCase().localeCompare(b.name.toLowerCase(), "en-US");
 }
 
 /** Walk upward rather than imposing a depth limit on a folder hierarchy. */
