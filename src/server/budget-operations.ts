@@ -6,7 +6,7 @@ import { eq, sql } from "drizzle-orm";
 import { card, envelope, folder } from "../db/budget-schema";
 import { compareNames, isFolderWithin } from "../lib/budget-tree";
 import { getDatabase } from "./database";
-import { getCurrentSession } from "./session";
+import { getSettingsSession } from "./session";
 
 type Result = { ok: true } | { error: string } | null;
 type Transaction = Parameters<Parameters<ReturnType<typeof getDatabase>["transaction"]>[0]>[0];
@@ -38,7 +38,7 @@ async function parentExists(tx: Transaction, id: string | null): Promise<boolean
   return id === null || (await tx.select({ id: folder.id }).from(folder).where(eq(folder.id, id))).length > 0;
 }
 async function mutate(kind: keyof typeof duplicate, action: (tx: Transaction) => Promise<Result>): Promise<Result> {
-  if (!await getCurrentSession()) return null;
+  if (!await getSettingsSession()) return null;
   try {
     return await getDatabase().transaction(async (tx) => {
       // All settings writers take this transaction-scoped lock before reading
@@ -56,7 +56,7 @@ async function mutate(kind: keyof typeof duplicate, action: (tx: Transaction) =>
 }
 
 export async function getBudgetTree() {
-  if (!await getCurrentSession()) return null;
+  if (!await getSettingsSession()) return null;
   return getDatabase().transaction(async (tx) => {
     // One snapshot keeps envelopes and their folder ancestry consistent.
     await tx.execute(sql`set transaction isolation level repeatable read, read only`);
@@ -64,7 +64,7 @@ export async function getBudgetTree() {
   });
 }
 export async function getCards() {
-  if (!await getCurrentSession()) return null;
+  if (!await getSettingsSession()) return null;
   return (await getDatabase().select().from(card)).sort(compareNames);
 }
 

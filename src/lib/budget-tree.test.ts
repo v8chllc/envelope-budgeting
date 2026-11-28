@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { budgetTree, envelopePath, folderOptions, isFolderWithin } from "./budget-tree";
+import { describe, expect, it, vi } from "vitest";
+import { budgetTree, compareNames, envelopePath, folderOptions, isFolderWithin } from "./budget-tree";
 
 const folders = [
   { id: "food", name: "Food", parentFolderId: "home" },
@@ -17,4 +17,12 @@ describe("budget tree helpers", () => {
     expect(isFolderWithin("food", "home", rows)).toBe(true);
     expect(isFolderWithin("home", "food", rows)).toBe(false);
   });
+});
+
+
+it("sorts using the application locale", () => {
+  const spy = vi.spyOn(String.prototype, "localeCompare");
+  expect([{ name: "Zeta" }, { name: "Ärenden" }].sort(compareNames).map((x) => x.name)).toEqual(["Ärenden", "Zeta"]);
+  expect(spy).toHaveBeenCalledWith(expect.any(String), "en-US");
+  spy.mockRestore();
 });

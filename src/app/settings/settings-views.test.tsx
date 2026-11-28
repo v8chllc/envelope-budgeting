@@ -56,6 +56,13 @@ describe("Settings rendering", () => {
     expect(category).toMatch(/<option value="food" selected="">Food<\/option>/);
   });
 
+  it("keeps a missing edited category and its error visible", () => {
+    const editingSnapshot = { kind: "envelope" as const, id: "gone", name: "Draft", depth: 0, parentId: null };
+    const html = renderToStaticMarkup(<CategoriesView folders={[]} envelopes={[]} editing={editingSnapshot} editingSnapshot={editingSnapshot} editError="Refresh the page and try again." />);
+    expect(html).toMatch(/id="edit-name"[^>]*value="Draft"/);
+    expect(html).toMatch(/<form[\s\S]*<p role="alert"[^>]*>Refresh the page and try again\.<\/p><\/form>/);
+  });
+
   it("renders exact Categories copy, add controls and the empty state", () => {
     const html = renderToStaticMarkup(<CategoriesView folders={[]} envelopes={[]} />);
     const copy = text(html);

@@ -11,7 +11,7 @@ import { parseServerConfig } from "../../server/config";
 const state = vi.hoisted(() => ({ auth: undefined as unknown, config: undefined as unknown, headers: new Headers() }));
 vi.mock("server-only", () => ({}));
 vi.mock("@/server/database", () => ({ getDatabase: () => database }));
-vi.mock("@/server/auth", () => ({ getAuth: () => state.auth }));
+vi.mock("@/server/auth", () => ({ getAuth: () => state.auth, getSettingsAuth: () => state.auth }));
 vi.mock("@/server/env", () => ({ getServerConfig: () => state.config }));
 vi.mock("next/headers", () => ({ headers: async () => state.headers }));
 vi.mock("next/navigation", () => ({ redirect: (url: string) => { throw new Error("REDIRECT " + url); }, useRouter: () => ({ refresh: () => {} }) }));

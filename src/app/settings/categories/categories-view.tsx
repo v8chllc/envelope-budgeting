@@ -7,6 +7,7 @@ import { addEnvelope, addFolder, editEnvelope, editFolder, deleteEnvelope, delet
 import { alertStyle, deleteButton, fieldStyle, formStyle, primaryButton, secondaryButton } from "../form-styles";
 
 type Selection = Pick<TreeRow, "kind" | "id">;
+type EditingItem = TreeRow & { parentId: string | null };
 type Props = { folders: Folder[]; envelopes: Envelope[] };
 type Submit = (event: FormEvent<HTMLFormElement>) => void;
 function FolderSelect({ id, folders, value, editingFolderId, disabled }: { id: string; folders: Folder[]; value: string | null; editingFolderId?: string; disabled?: boolean }) {
@@ -42,11 +43,12 @@ export function CategoryEditForm({ item, folders, error, pending, onSubmit, onDe
   </form>;
 }
 
-export function CategoriesView({ folders, envelopes, editing, addError, editError, pending, addKey = 0, onAdd, onSave, onEdit, onDelete, onCancel }: Props & {
-  editing?: Selection | null; addError?: string; editError?: string; pending?: boolean; addKey?: number;
+export function CategoriesView({ folders, envelopes, editing, editingSnapshot, addError, editError, pending, addKey = 0, onAdd, onSave, onEdit, onDelete, onCancel }: Props & {
+  editing?: Selection | null; editingSnapshot?: EditingItem | null; addError?: string; editError?: string; pending?: boolean; addKey?: number;
   onAdd?: Submit; onSave?: Submit; onEdit?: (item: Selection) => void; onDelete?: () => void; onCancel?: () => void;
 }) {
   const rows = budgetTree(folders, envelopes);
+  if (editingSnapshot && !rows.some((row) => row.id === editingSnapshot.id && row.kind === editingSnapshot.kind)) rows.push(editingSnapshot);
   return <section>
     <p className="mb-6 max-w-3xl text-sm leading-6 text-slate-600">Categories are your envelopes. Folders only group them; nest them as deep as you like. Only categories take transactions.</p>
     <CategoryAddForm key={addKey} folders={folders} error={addError} pending={pending} onSubmit={onAdd} />
@@ -54,9 +56,10 @@ export function CategoriesView({ folders, envelopes, editing, addError, editErro
       {rows.length ? <table className="w-full text-left text-sm"><thead className="bg-slate-50 text-slate-500"><tr><th scope="col" className="px-5 py-3 font-medium">Category</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
         <tbody>{rows.map((row) => {
           const selected = editing?.id === row.id && editing.kind === row.kind;
-          const parentId = row.kind === "folder" ? folders.find((folder) => folder.id === row.id)!.parentFolderId : envelopes.find((envelope) => envelope.id === row.id)!.folderId;
+          const parentId = row.kind === "folder" ? folders.find((folder) => folder.id === row.id)?.parentFolderId : envelopes.find((envelope) => envelope.id === row.id)?.folderId;
+          const resolvedParentId = parentId === undefined ? editingSnapshot?.parentId ?? null : parentId;
           return <tr key={`${row.kind}:${row.id}`} data-depth={row.depth} className="border-t border-slate-100">
-            {selected ? <td colSpan={2} className="p-3"><CategoryEditForm key={`${row.kind}:${row.id}`} item={{ ...row, parentId }} folders={folders} error={editError} pending={pending} onSubmit={onSave} onDelete={onDelete} onCancel={onCancel} /></td> : <>
+            {selected ? <td colSpan={2} className="p-3"><CategoryEditForm key={`${row.kind}:${row.id}`} item={{ ...row, parentId: resolvedParentId }} folders={folders} error={editError} pending={pending} onSubmit={onSave} onDelete={onDelete} onCancel={onCancel} /></td> : <>
               <td className="px-5 py-4"><span style={{ paddingInlineStart: row.depth * 24 }}>{row.kind === "folder" ? "▾ " : ""}{row.name}</span></td>
               <td className="px-5 py-3 text-right"><button type="button" className="font-medium text-indigo-700 hover:text-indigo-900 disabled:opacity-60" disabled={pending} onClick={() => onEdit?.({ kind: row.kind, id: row.id })}>Edit</button></td>
             </>}
@@ -70,6 +73,7 @@ export function CategoriesView({ folders, envelopes, editing, addError, editErro
 export function Categories(props: Props) {
   const router = useRouter();
   const [editing, setEditing] = useState<Selection | null>(null);
+  const [editingSnapshot, setEditingSnapshot] = useState<EditingItem | null>(null);
   const [addError, setAddError] = useState<string>();
   const [editError, setEditError] = useState<string>();
   const [pending, setPending] = useState(false);
@@ -102,8 +106,12 @@ export function Categories(props: Props) {
       void run(() => submitter?.value === "folder" ? addFolder({ name, parentFolderId: parent }) : addEnvelope({ name, folderId: parent }), false);
     }
   }
-  return <CategoriesView {...props} editing={editing} addError={addError} editError={editError} pending={pending} addKey={addKey}
+  return <CategoriesView {...props} editing={editing} editingSnapshot={editingSnapshot} addError={addError} editError={editError} pending={pending} addKey={addKey}
     onAdd={(event) => submit(event, false)} onSave={(event) => submit(event, true)}
-    onEdit={(item) => { setEditing(item); setEditError(undefined); }} onCancel={() => { setEditing(null); setEditError(undefined); }}
+    onEdit={(item) => {
+      const row = budgetTree(props.folders, props.envelopes).find((entry) => entry.id === item.id && entry.kind === item.kind)!;
+      const parentId = item.kind === "folder" ? props.folders.find((entry) => entry.id === item.id)!.parentFolderId : props.envelopes.find((entry) => entry.id === item.id)!.folderId;
+      setEditingSnapshot({ ...row, parentId }); setEditing(item); setEditError(undefined);
+    }} onCancel={() => { setEditing(null); setEditError(undefined); }}
     onDelete={() => { if (editing) { const selected = editing; void run(() => selected.kind === "folder" ? deleteFolder(selected.id) : deleteEnvelope(selected.id), true); } }} />;
 }

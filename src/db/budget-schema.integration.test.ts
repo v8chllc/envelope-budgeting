@@ -38,6 +38,15 @@ describe.sequential("budgeting schema on the migrated test database", () => {
     await pool.query("insert into card (id, name, format) values ('chase', 'Other', 'chase')");
   });
 
+  it.each(["folder", "envelope", "card"])("enforces Unicode case equality while retaining accents for %s", async (table) => {
+    const insert = (id: string, name: string) => table === "card"
+      ? pool.query(`insert into card (id, name, format) values ($1, $2, 'amex')`, [id, name])
+      : pool.query(`insert into "${table}" (id, name) values ($1, $2)`, [id, name]);
+    await insert("first", "ΟΣ");
+    await expect(insert("second", "ος")).rejects.toMatchObject({ code: "23505" });
+    await insert("third", "όσ");
+  });
+
   it.each(["folder", "envelope"])("refuses deletion of a folder referenced by a %s", async (kind) => {
     await pool.query("insert into folder (id, name) values ('parent', 'Home')");
     if (kind === "folder") await pool.query("insert into folder (id, name, parent_folder_id) values ('child', 'Food', 'parent')");
