@@ -126,6 +126,15 @@ describe.sequential("authenticated settings operations", () => {
     await unchanged(() => editEnvelope(groceries.id, { name: "Groceries", folderId: home.id }), { error: "A category with that name is already in this folder." });
   });
 
+  it("refuses moving a folder into a different occupied non-root parent without changing any table", async () => {
+    await signIn(); const { home, food } = await seed();
+    expect(await addFolder({ name: "Business", parentFolderId: null })).toEqual({ ok: true });
+    const business = (await getBudgetTree())!.folders.find((row) => row.name === "Business")!;
+    expect(business.id).not.toBe(home.id);
+    expect(await addFolder({ name: "Food", parentFolderId: business.id })).toEqual({ ok: true });
+    await unchanged(() => editFolder(food.id, { name: "Food", parentFolderId: business.id }), { error: "A folder with that name is already in this folder." });
+  });
+
   it("refuses nonempty deletion and self/descendant moves without changing tables", async () => {
     await signIn(); const { home, food } = await seed();
     for (const id of [home.id, food.id]) await unchanged(() => deleteFolder(id), { error: "This folder isn't empty. Move or delete what's in it first." });
