@@ -1,0 +1,62 @@
+import { drizzle } from "drizzle-orm/node-postgres";
+import { Pool } from "pg";
+import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { localTestDatabaseUrl } from "../../tests/support/local-test-db";
+import { card, envelope, folder } from "./budget-schema";
+
+const pool = new Pool({ connectionString: localTestDatabaseUrl(process.env.TEST_DATABASE_URL) });
+const database = drizzle(pool);
+beforeEach(async () => { await pool.query('TRUNCATE "envelope", "folder", "card" CASCADE'); });
+afterAll(async () => { await pool.end(); });
+
+describe.sequential("budgeting schema on the migrated test database", () => {
+  it("adds the three tables with the declared Drizzle columns", async () => {
+    const result = await pool.query("select count(*) from information_schema.tables where table_schema = 'public' and table_name in ('folder', 'envelope', 'card')");
+    expect(result.rows[0].count).toBe("3");
+    await database.insert(folder).values({ id: "root", name: "Home" });
+    await database.insert(envelope).values({ id: "category", name: "Groceries", folderId: "root" });
+    await database.insert(card).values({ id: "card", name: "Example card", format: "amex" });
+    expect(await database.select().from(envelope)).toEqual([{ id: "category", name: "Groceries", folderId: "root" }]);
+  });
+
+  it.each([null, "parent"])("rejects case-insensitive sibling folder duplicates under %s", async (parent) => {
+    await pool.query("insert into folder (id, name) values ('parent', 'Home')");
+    await pool.query("insert into folder (id, name, parent_folder_id) values ('first', 'Food', $1)", [parent]);
+    await expect(pool.query("insert into folder (id, name, parent_folder_id) values ('second', 'fOoD', $1)", [parent])).rejects.toMatchObject({ code: "23505" });
+  });
+
+  it.each([null, "parent"])("rejects case-insensitive category duplicates under %s", async (parent) => {
+    await pool.query("insert into folder (id, name) values ('parent', 'Home')");
+    await pool.query("insert into envelope (id, name, folder_id) values ('first', 'Food', $1)", [parent]);
+    await expect(pool.query("insert into envelope (id, name, folder_id) values ('second', 'fOoD', $1)", [parent])).rejects.toMatchObject({ code: "23505" });
+  });
+
+  it("rejects case-insensitive card duplicates and unsupported formats", async () => {
+    await pool.query("insert into card (id, name, format) values ('first', 'Example', 'amex')");
+    await expect(pool.query("insert into card (id, name, format) values ('second', 'eXample', 'chase')")).rejects.toMatchObject({ code: "23505" });
+    await expect(pool.query("insert into card (id, name, format) values ('other', 'Other', 'visa')")).rejects.toMatchObject({ code: "23514" });
+    await pool.query("insert into card (id, name, format) values ('chase', 'Other', 'chase')");
+  });
+
+  it.each(["folder", "envelope"])("refuses deletion of a folder referenced by a %s", async (kind) => {
+    await pool.query("insert into folder (id, name) values ('parent', 'Home')");
+    if (kind === "folder") await pool.query("insert into folder (id, name, parent_folder_id) values ('child', 'Food', 'parent')");
+    else await pool.query("insert into envelope (id, name, folder_id) values ('child', 'Food', 'parent')");
+    await expect(pool.query("delete from folder where id = 'parent'")).rejects.toMatchObject({ code: "23503" });
+    expect((await pool.query("select count(*) from folder where id = 'parent'")).rows[0].count).toBe("1");
+  });
+
+  it.each([null, "parent"])("allows separate name sets for folders and categories under %s", async (parent) => {
+    await pool.query("insert into folder (id, name) values ('parent', 'Home')");
+    await pool.query("insert into folder (id, name, parent_folder_id) values ('first', 'Food', $1)", [parent]);
+    await pool.query("insert into envelope (id, name, folder_id) values ('second', 'FOOD', $1)", [parent]);
+    expect((await pool.query("select count(*) from envelope")).rows[0].count).toBe("1");
+  });
+
+  it("allows names to repeat in different folders", async () => {
+    await pool.query("insert into folder (id, name) values ('a', 'Home'), ('b', 'Business')");
+    await pool.query("insert into folder (id, name, parent_folder_id) values ('c', 'Food', 'a'), ('d', 'food', 'b')");
+    await pool.query("insert into envelope (id, name, folder_id) values ('e', 'Groceries', 'a'), ('f', 'groceries', 'b')");
+    expect((await pool.query("select count(*) from envelope")).rows[0].count).toBe("2");
+  });
+});
