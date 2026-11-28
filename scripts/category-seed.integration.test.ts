@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { createSecureContext, TLSSocket } from "node:tls";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -51,19 +53,54 @@ describe.sequential("category seed command", () => {
   });
   it("ignores ambient PostgreSQL connection settings", async () => {
     const url = new URL(databaseUrl);
-    url.port = "";
     // An explicit target must not inherit another database or host.
     expect((await run(fixture, true, [], { PGDATABASE: "wrong", PGHOST: "invalid", PGPORT: "1", PGSSLMODE: "no-verify" })).code).toBe(0);
     url.pathname = "/";
-    expect((await run(fixture, true, [], { DATABASE_URL: url.toString(), PGDATABASE: "envelope_budgeting_test" })).code).toBe(1);
+    expect(await run(fixture, true, [], { DATABASE_URL: url.toString(), PGDATABASE: "envelope_budgeting_test" })).toEqual({ code: 1, stdout: "", stderr: "DATABASE_URL must specify a host and database.\n" });
+  });
+  it("requires an explicit database role and supports the user query parameter", async () => {
+    const url = new URL(databaseUrl);
+    const role = decodeURIComponent(url.username);
+    url.username = "";
+    expect(await run(fixture, true, [], { DATABASE_URL: url.toString(), USER: role })).toEqual({ code: 1, stdout: "", stderr: "DATABASE_URL must specify a role.\n" });
+    url.searchParams.set("user", role);
+    expect((await run(fixture, true, [], { DATABASE_URL: url.toString() })).code).toBe(0);
+  });
+  it("rejects an untrusted server for verify-full even when Node verification is disabled", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "category-seed-tls-"));
+    temporary.push(directory);
+    const key = join(directory, "key.pem");
+    const cert = join(directory, "cert.pem");
+    await exec("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-subj", "/CN=localhost", "-days", "1"]);
+    const context = createSecureContext({ key: await readFile(key), cert: await readFile(cert) });
+    let startup = false;
+    const server = createServer((socket) => {
+      socket.once("data", () => {
+        socket.write("S");
+        const tls = new TLSSocket(socket, { isServer: true, secureContext: context });
+        tls.on("error", () => {});
+        tls.on("data", () => { startup = true; tls.destroy(); });
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing test server address");
+      const url = `postgresql://synthetic@127.0.0.1:${address.port}/envelope_budgeting_test?sslmode=verify-full`;
+      expect((await run(fixture, true, [], { DATABASE_URL: url, NODE_TLS_REJECT_UNAUTHORIZED: "0" })).code).toBe(1);
+      expect(startup).toBe(false);
+    } finally { await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())); }
   });
   it("does not use an ambient password file when the URL omits a password", async () => {
     const url = new URL(databaseUrl);
     const directory = await mkdtemp(join(tmpdir(), "category-seed-pass-"));
     temporary.push(directory);
     const passwordFile = join(directory, "pgpass");
-    await writeFile(passwordFile, `${url.hostname}:${url.port}:${url.pathname.slice(1)}:${url.username}:${url.password}\n`, { mode: 0o600 });
+    const field = (value: string) => value.replace(/([\\:])/g, "\\$1");
+    const fields = [url.hostname.replace(/^\[|\]$/g, ""), url.port || "5432", decodeURIComponent(url.pathname.slice(1)), decodeURIComponent(url.username), decodeURIComponent(url.password)];
+    await writeFile(passwordFile, fields.map(field).join(":") + "\n", { mode: 0o600 });
     url.password = "";
+    await exec(process.execPath, ["--input-type=module", "-e", "import pg from 'pg'; const client = new pg.Client({connectionString: process.env.DATABASE_URL}); await client.connect(); await client.query('select 1'); await client.end();"], { env: { DATABASE_URL: url.toString(), PGPASSFILE: passwordFile } as unknown as NodeJS.ProcessEnv });
     expect((await run(fixture, true, [], { DATABASE_URL: url.toString(), PGPASSFILE: passwordFile })).code).toBe(1);
     expect(await snapshot()).toEqual([[], []]);
   });

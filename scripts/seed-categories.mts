@@ -18,6 +18,9 @@ async function main() {
   if (!["postgres:", "postgresql:"].includes(target.protocol) || !target.hostname || target.pathname.length < 2) {
     throw new SeedError("DATABASE_URL must specify a host and database.");
   }
+  if (!(target.searchParams.getAll("user").at(-1) || target.username)) {
+    throw new SeedError("DATABASE_URL must specify a role.");
+  }
   // pg reads many PG* defaults during construction. The standalone utility
   // uses only its URL, including any connection options explicitly in it.
   const ambient = Object.entries(process.env).filter(([key]) => key.startsWith("PG"));
@@ -25,6 +28,9 @@ async function main() {
   try {
     for (const [key] of ambient) delete process.env[key];
     client = new pg.Client({ connectionString: databaseUrl });
+    if (target.searchParams.getAll("sslmode").at(-1) === "verify-full" && typeof client.ssl === "object") {
+      (client.ssl as { rejectUnauthorized?: boolean }).rejectUnauthorized = true;
+    }
     // pg otherwise reads a password file later, during authentication.
     if (client.password === null) Object.defineProperty(client, "password", { value: async () => "", writable: true });
   } finally {
