@@ -11,7 +11,8 @@
     "test": "vitest run --exclude \"**/*.integration.test.{ts,tsx}\"",
     "test:integration": "vitest run --no-file-parallelism .integration.test",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "drizzle-kit migrate"
+    "db:migrate": "drizzle-kit migrate",
+    "seed:categories": "node --import tsx scripts/seed-categories.mts"
   },
   "dependencies": {
     "@better-auth/drizzle-adapter": "1.7.6",
@@ -35,6 +36,7 @@
     "eslint": "9.39.5",
     "eslint-config-next": "16.3.8",
     "tailwindcss": "4.3.3",
+    "tsx": "4.23.15",
     "typescript": "5.9.3",
     "vitest": "4.1.11"
   },

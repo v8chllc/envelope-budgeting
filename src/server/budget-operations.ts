@@ -4,6 +4,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { card, envelope, folder } from "../db/budget-schema";
+import { normalizeName } from "../lib/budget-name";
 import { compareNames, isFolderWithin } from "../lib/budget-tree";
 import { getDatabase } from "./database";
 import { getSettingsSession } from "./session";
@@ -20,12 +21,6 @@ const duplicate = {
 };
 const notEmpty = "This folder isn't empty. Move or delete what's in it first.";
 
-function normalizeName(value: unknown): { name: string } | { error: string } {
-  const name = typeof value === "string" ? value.trim() : "";
-  if (!name) return { error: "Enter a name." };
-  if (Array.from(name).length > 100) return { error: "Use 100 characters or fewer." };
-  return { name };
-}
 function databaseCode(error: unknown): string | undefined {
   if (!error || typeof error !== "object") return;
   if ("code" in error && typeof error.code === "string") return error.code;
