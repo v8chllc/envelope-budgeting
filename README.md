@@ -70,6 +70,35 @@ Commit generated migrations with schema changes. Regeneration must leave
 and never migrates a database. CI runs the same install, lint, type, unit,
 migration, integration and build commands on pull requests and pushes to `main`.
 
+## Seed categories
+
+Run the one-time category seed with the pinned toolchain and only
+`DATABASE_URL` supplied in the shell environment. For local use, start Compose,
+migrate the local database as described above, and export a CSV to a path
+outside the repository:
+
+```sh
+mise exec -- pnpm seed:categories /path/outside-the-repository/categories.csv --dry-run
+mise exec -- pnpm seed:categories /path/outside-the-repository/categories.csv
+```
+
+The CSV has no header. Only its first column is read; blank values and `.` are
+skipped. Colon-separated prefixes become folders and the final segment becomes
+a category. The command validates all rows before inserting anything, refuses
+when any folder or category already exists, and prints the tree and counts.
+`--dry-run` performs the same validation and refusal checks without writing.
+Keep the CSV outside the repository and delete it after use.
+
+Production seeding is a separate step after merge, performed by the sponsor or
+a delegate with a privately supplied `DATABASE_URL`:
+
+1. Export the workbook's `Categories` tab as CSV outside the repository.
+2. Run `mise exec -- pnpm seed:categories <path> --dry-run` against production
+   and read the printed tree.
+3. Create a Neon backup branch.
+4. Run `mise exec -- pnpm seed:categories <path>` without `--dry-run`, then
+   delete the CSV.
+
 ## Inspect the sign-in states
 
 Run `pnpm dev` through mise and open `/sign-in` in a signed-out browser:

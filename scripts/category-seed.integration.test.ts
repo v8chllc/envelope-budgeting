@@ -1,0 +1,109 @@
+import { execFile } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { promisify } from "node:util";
+import { Pool } from "pg";
+import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { localTestDatabaseUrl } from "../tests/support/local-test-db";
+
+const databaseUrl = localTestDatabaseUrl(process.env.TEST_DATABASE_URL);
+const pool = new Pool({ connectionString: databaseUrl });
+const exec = promisify(execFile);
+const fixture = resolve("tests/fixtures/categories.csv");
+const tree = "▾ Business\n  Hosting\n▾ Home\n  ▾ Food\n    Dining\n    Groceries\n  Repairs, supplies\nTravel\n";
+const temporary: string[] = [];
+async function input(csv: string) {
+  const directory = await mkdtemp(join(tmpdir(), "category-seed-"));
+  temporary.push(directory);
+  const path = join(directory, "synthetic.csv");
+  await writeFile(path, csv);
+  return path;
+}
+async function run(path?: string, dryRun = false) {
+  const args = ["--import", "tsx", "scripts/seed-categories.mts", ...(path ? [path] : []), ...(dryRun ? ["--dry-run"] : [])];
+  try {
+    // Next.js declares NODE_ENV as required globally; the CLI needs only this variable.
+    const env = { DATABASE_URL: databaseUrl } as unknown as NodeJS.ProcessEnv;
+    const output = await exec(process.execPath, args, { env });
+    return { code: 0, ...output };
+  } catch (error) {
+    const failure = error as { code: number; stdout: string; stderr: string };
+    return { code: failure.code, stdout: failure.stdout, stderr: failure.stderr };
+  }
+}
+async function snapshot() {
+  return Promise.all(["folder", "envelope"].map(async (table) => (await pool.query(`select * from ${table} order by id`)).rows));
+}
+beforeEach(async () => { await pool.query("TRUNCATE envelope, folder CASCADE"); });
+afterAll(async () => {
+  await pool.query("TRUNCATE envelope, folder CASCADE");
+  await pool.end();
+  await Promise.all(temporary.map((path) => rm(path, { recursive: true })));
+});
+
+describe.sequential("category seed command", () => {
+  it("reports exact usage without application configuration", async () => {
+    expect(await run()).toEqual({ code: 1, stdout: "", stderr: "Usage: pnpm seed:categories <path> [--dry-run]\n" });
+  });
+  it("seeds the synthetic export with shared folders, exact parents and Settings output order", async () => {
+    expect(await run(fixture)).toEqual({ code: 0, stdout: tree + "Created 3 folders and 5 categories.\n", stderr: "" });
+    const folders = (await pool.query("select name, parent_folder_id from folder order by name")).rows;
+    const home = (await pool.query("select id from folder where name = 'Home'")).rows[0].id;
+    const food = (await pool.query("select id from folder where name = 'Food'")).rows[0].id;
+    const business = (await pool.query("select id from folder where name = 'Business'")).rows[0].id;
+    expect(folders).toEqual([{ name: "Business", parent_folder_id: null }, { name: "Food", parent_folder_id: home }, { name: "Home", parent_folder_id: null }]);
+    expect((await pool.query("select name, folder_id from envelope order by name")).rows).toEqual([
+      { name: "Dining", folder_id: food }, { name: "Groceries", folder_id: food },
+      { name: "Hosting", folder_id: business }, { name: "Repairs, supplies", folder_id: home }, { name: "Travel", folder_id: null },
+    ]);
+  });
+  it.each([
+    [null, "Cannot read <path>."],
+    ["Okay\nHome::Food", "Line 2: empty name segment."],
+    ["Okay\n" + "x".repeat(101), "Line 2: a name segment is longer than 100 characters."],
+    ["Home:Food\nhome:food", "Line 2: duplicate category."],
+    ["Home:A\nhome:B", "Line 2: conflicts with a name that differs only in case."],
+    [".\n \n", "No categories found."],
+  ])("rejects invalid input with exact stderr and no writes: %j", async (csv, message) => {
+    const path = csv === null ? resolve("tests/fixtures/nonexistent.csv") : await input(csv);
+    expect(await run(path)).toEqual({ code: 1, stdout: "", stderr: (csv === null ? message.replace("<path>", path) : message) + "\n" });
+    expect(await snapshot()).toEqual([[], []]);
+  });
+  it.each(["folder", "envelope"])("refuses existing %s rows and preserves both tables", async (table) => {
+    await pool.query(`insert into ${table} (id, name) values ('existing', 'Synthetic')`);
+    const before = await snapshot();
+    expect(await run(fixture)).toEqual({ code: 1, stdout: "", stderr: "Refusing to seed: folders or categories already exist.\n" });
+    expect(await snapshot()).toEqual(before);
+  });
+  it("previews the same tree without writing", async () => {
+    expect(await run(fixture, true)).toEqual({ code: 0, stdout: tree + "Dry run: would create 3 folders and 5 categories.\n", stderr: "" });
+    expect(await snapshot()).toEqual([[], []]);
+  });
+  it("checks for existing folders during dry-run", async () => {
+    await pool.query("insert into folder (id, name) values ('existing', 'Synthetic')");
+    const before = await snapshot();
+    expect(await run(fixture, true)).toEqual({ code: 1, stdout: "", stderr: "Refusing to seed: folders or categories already exist.\n" });
+    expect(await snapshot()).toEqual(before);
+  });
+  it("serializes concurrent seeds so only one can write", async () => {
+    const outputs = await Promise.all([run(fixture), run(fixture)]);
+    expect(outputs.sort((a, b) => a.code - b.code)).toEqual([
+      { code: 0, stdout: tree + "Created 3 folders and 5 categories.\n", stderr: "" },
+      { code: 1, stdout: "", stderr: "Refusing to seed: folders or categories already exist.\n" },
+    ]);
+    const [folders, envelopes] = await snapshot();
+    expect(folders).toHaveLength(3); expect(envelopes).toHaveLength(5);
+  });
+  it("keeps folder and category sibling-name sets separate", async () => {
+    expect((await run(await input("Shared\nShared:Child"))).code).toBe(0);
+    expect((await pool.query("select name from folder")).rows).toEqual([{ name: "Shared" }]);
+    expect((await pool.query("select name from envelope order by name")).rows).toEqual([{ name: "Child" }, { name: "Shared" }]);
+  });
+  it.each([["Σ", "ς"], ["Ꟑ", "ꟑ"], ["𐕰", "𐖗"]])("uses database case folding for %s/%s conflicts and duplicate precedence", async (upper, lower) => {
+    const conflict = await input(`${upper}:A\n${lower}:B`);
+    expect(await run(conflict)).toEqual({ code: 1, stdout: "", stderr: "Line 2: conflicts with a name that differs only in case.\n" });
+    expect(await snapshot()).toEqual([[], []]);
+    expect(await run(await input(`${upper}:A\n${lower}:a`))).toEqual({ code: 1, stdout: "", stderr: "Line 2: duplicate category.\n" });
+  });
+});
