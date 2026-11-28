@@ -90,7 +90,7 @@ when any folder or category already exists, and prints the tree and counts.
 Keep the CSV outside the repository and delete it after use.
 
 Production seeding is a separate step after merge, performed by the sponsor or
-a delegate with a privately supplied `DATABASE_URL`:
+a delegate with a privately supplied `DATABASE_URL` using `sslmode=verify-full`:
 
 1. Export the workbook's `Categories` tab as CSV outside the repository.
 2. Run `mise exec -- pnpm seed:categories <path> --dry-run` against production

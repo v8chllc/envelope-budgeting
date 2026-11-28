@@ -50,7 +50,7 @@ export function parseCategories(csv: string): CategoryRow[] {
 }
 
 export async function seedCategories(client: Client, rows: CategoryRow[], dryRun: boolean): Promise<string> {
-  await client.query("BEGIN");
+  await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
   try {
     // Serialize with Settings writers, then inspect the state they committed.
     await client.query("select pg_advisory_xact_lock(169883, 2)");

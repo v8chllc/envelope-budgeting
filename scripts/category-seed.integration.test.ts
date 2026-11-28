@@ -20,11 +20,11 @@ async function input(csv: string) {
   await writeFile(path, csv);
   return path;
 }
-async function run(path?: string, dryRun = false) {
-  const args = ["--import", "tsx", "scripts/seed-categories.mts", ...(path ? [path] : []), ...(dryRun ? ["--dry-run"] : [])];
+async function run(path?: string, dryRun = false, extraArgs: string[] = [], overrides: Record<string, string> = {}) {
+  const args = ["--import", "tsx", "scripts/seed-categories.mts", ...(path ? [path] : []), ...(dryRun ? ["--dry-run"] : []), ...extraArgs];
   try {
     // Next.js declares NODE_ENV as required globally; the CLI needs only this variable.
-    const env = { DATABASE_URL: databaseUrl } as unknown as NodeJS.ProcessEnv;
+    const env = { DATABASE_URL: databaseUrl, ...overrides } as unknown as NodeJS.ProcessEnv;
     const output = await exec(process.execPath, args, { env });
     return { code: 0, ...output };
   } catch (error) {
@@ -45,6 +45,27 @@ afterAll(async () => {
 describe.sequential("category seed command", () => {
   it("reports exact usage without application configuration", async () => {
     expect(await run()).toEqual({ code: 1, stdout: "", stderr: "Usage: pnpm seed:categories <path> [--dry-run]\n" });
+  });
+  it("rejects an empty option before reading or writing", async () => {
+    expect(await run(fixture, false, [""])).toEqual({ code: 1, stdout: "", stderr: "Usage: pnpm seed:categories <path> [--dry-run]\n" });
+  });
+  it("ignores ambient PostgreSQL connection settings", async () => {
+    const url = new URL(databaseUrl);
+    url.port = "";
+    // An explicit target must not inherit another database or host.
+    expect((await run(fixture, true, [], { PGDATABASE: "wrong", PGHOST: "invalid", PGPORT: "1", PGSSLMODE: "no-verify" })).code).toBe(0);
+    url.pathname = "/";
+    expect((await run(fixture, true, [], { DATABASE_URL: url.toString(), PGDATABASE: "envelope_budgeting_test" })).code).toBe(1);
+  });
+  it("does not use an ambient password file when the URL omits a password", async () => {
+    const url = new URL(databaseUrl);
+    const directory = await mkdtemp(join(tmpdir(), "category-seed-pass-"));
+    temporary.push(directory);
+    const passwordFile = join(directory, "pgpass");
+    await writeFile(passwordFile, `${url.hostname}:${url.port}:${url.pathname.slice(1)}:${url.username}:${url.password}\n`, { mode: 0o600 });
+    url.password = "";
+    expect((await run(fixture, true, [], { DATABASE_URL: url.toString(), PGPASSFILE: passwordFile })).code).toBe(1);
+    expect(await snapshot()).toEqual([[], []]);
   });
   it("seeds the synthetic export with shared folders, exact parents and Settings output order", async () => {
     expect(await run(fixture)).toEqual({ code: 0, stdout: tree + "Created 3 folders and 5 categories.\n", stderr: "" });

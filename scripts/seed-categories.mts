@@ -5,7 +5,7 @@ import { parseCategories, seedCategories, SeedError } from "./category-seed";
 async function main() {
   const args = process.argv.slice(2);
   const [path, flag] = args;
-  if (!path || path.startsWith("--") || args.length > 2 || (flag && flag !== "--dry-run")) {
+  if (!path || path.startsWith("--") || args.length > 2 || (args.length === 2 && flag !== "--dry-run")) {
     throw new SeedError("Usage: pnpm seed:categories <path> [--dry-run]");
   }
   let csv: string;
@@ -14,7 +14,22 @@ async function main() {
   const rows = parseCategories(csv);
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) throw new SeedError("DATABASE_URL is required.");
-  const client = new pg.Client({ connectionString: databaseUrl });
+  const target = new URL(databaseUrl);
+  if (!["postgres:", "postgresql:"].includes(target.protocol) || !target.hostname || target.pathname.length < 2) {
+    throw new SeedError("DATABASE_URL must specify a host and database.");
+  }
+  // pg reads many PG* defaults during construction. The standalone utility
+  // uses only its URL, including any connection options explicitly in it.
+  const ambient = Object.entries(process.env).filter(([key]) => key.startsWith("PG"));
+  let client: pg.Client;
+  try {
+    for (const [key] of ambient) delete process.env[key];
+    client = new pg.Client({ connectionString: databaseUrl });
+    // pg otherwise reads a password file later, during authentication.
+    if (client.password === null) Object.defineProperty(client, "password", { value: async () => "", writable: true });
+  } finally {
+    for (const [key, value] of ambient) process.env[key] = value;
+  }
   try {
     await client.connect();
     process.stdout.write(await seedCategories(client, rows, flag === "--dry-run"));

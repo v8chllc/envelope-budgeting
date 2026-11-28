@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { parseCategories } from "./category-seed";
+import { describe, expect, it, vi } from "vitest";
+import { parseCategories, seedCategories } from "./category-seed";
 
 describe("category CSV parsing", () => {
   it("reads only the first column with RFC 4180 commas, quotes, newlines and CRLF records", () => {
@@ -22,4 +22,10 @@ describe("category CSV parsing", () => {
     expect(parseCategories("😀".repeat(100))[0].names[0]).toBe("😀".repeat(100));
     expect(() => parseCategories("😀".repeat(101))).toThrow("Line 1: a name segment is longer than 100 characters.");
   });
+});
+
+it("starts a read committed transaction before taking the lock", async () => {
+  const query = vi.fn().mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined).mockResolvedValueOnce({ rows: [{ present: true }] }).mockResolvedValueOnce(undefined);
+  await expect(seedCategories({ query } as never, [], false)).rejects.toThrow("Refusing to seed");
+  expect(query.mock.calls[0][0]).toBe("BEGIN ISOLATION LEVEL READ COMMITTED");
 });
