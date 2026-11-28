@@ -10,7 +10,11 @@ export async function signOut() {
   const requestHeaders = await headers();
   const current = await getAuth().api.getSession({ headers: requestHeaders });
   if (current) {
-    await getDatabase().delete(session).where(eq(session.id, current.session.id));
+    try {
+      await getDatabase().delete(session).where(eq(session.id, current.session.id));
+    } catch {
+      throw new Error("Sign-out failed");
+    }
   }
   // nextCookies forwards Better Auth's expired cookie to the browser.
   await getAuth().api.signOut({ headers: requestHeaders });

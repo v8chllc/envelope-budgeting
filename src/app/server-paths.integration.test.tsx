@@ -74,11 +74,19 @@ describe.sequential("exported page and sign-out server paths", () => {
   });
   it("does not redirect when revocation fails", async () => {
     await signIn();
-    const failure = vi.spyOn(database, "delete").mockImplementationOnce(() => { throw new Error("synthetic revocation failure"); });
+    const [current] = await database.select().from(schema.session);
+    await pool.query(`CREATE FUNCTION test_session_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'private-session-marker'; END $$`);
+    await pool.query(`CREATE TRIGGER test_session_failure BEFORE DELETE ON "session" FOR EACH ROW EXECUTE FUNCTION test_session_failure()`);
     try {
-      await expect(signOut()).rejects.toThrow("synthetic revocation failure");
+      const error = await signOut().then(() => new Error("unexpected success"), (error: Error) => error);
+      expect(error.message).toBe("Sign-out failed");
+      expect(JSON.stringify(error)).not.toContain(current.id);
+      expect(error.message).not.toContain("private-session-marker");
       expect(await database.select().from(schema.session)).toHaveLength(1);
-    } finally { failure.mockRestore(); }
+    } finally {
+      await pool.query('DROP TRIGGER test_session_failure ON "session"');
+      await pool.query('DROP FUNCTION test_session_failure()');
+    }
   });
   it("denies an existing session after its address is removed from the allowlist", async () => {
     await signIn();
