@@ -23,7 +23,7 @@ export function SignInFormView({ state, pending = false, onSubmit }: {
   return (
     <section className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm" aria-labelledby="sign-in-heading">
       <h2 id="sign-in-heading" className="mb-7 text-xl font-semibold tracking-tight">Sign in with a magic link</h2>
-      <form onSubmit={onSubmit} className="flex flex-col gap-5">
+      <form method="post" onSubmit={onSubmit} className="flex flex-col gap-5">
         <div>
           <label htmlFor="email" className="mb-2 block text-sm font-medium text-slate-700">Email address</label>
           <input id="email" name="email" type="email" autoComplete="email" placeholder="you@example.com" required className="w-full rounded-lg border border-slate-300 px-3 py-3 text-sm outline-none placeholder:text-slate-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100" />

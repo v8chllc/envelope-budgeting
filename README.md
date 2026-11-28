@@ -53,7 +53,7 @@ mise exec -- pnpm typecheck
 mise exec -- pnpm test
 DATABASE_URL="$TEST_DATABASE_URL" mise exec -- pnpm db:migrate
 mise exec -- pnpm test:integration
-mise exec -- pnpm build
+env -u NODE_ENV mise exec -- pnpm build
 mise exec -- pnpm db:generate
 git status --porcelain drizzle/
 ```

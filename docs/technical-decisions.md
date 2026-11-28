@@ -39,7 +39,7 @@ to five per client IP per 60 seconds using database storage, so the limit is
 shared across instances. The real Better Auth handler implements these rules;
 integration tests exercise it against PostgreSQL with captured delivery.
 
-A delivery failure deletes that token before returning an error. Logs use only
+A link becomes usable only after delivery succeeds; a delivery failure attempts to delete the pending verification before returning an error. Logs use only
 fixed failure fields and never include an address, URL, token, provider error or
 secret. Better Auth's general logger and Next's development request logging are
 disabled to prevent sensitive query strings from reaching logs.
