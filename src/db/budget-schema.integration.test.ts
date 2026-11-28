@@ -51,6 +51,21 @@ describe.sequential("budgeting schema on the migrated test database", () => {
     await insert("letters", "ss");
   });
 
+  it.each(["folder", "envelope", "card"])("rejects newer Unicode case pairs in every naming scope for %s", async (table) => {
+    await pool.query("insert into folder (id, name) values ('parent', 'Parent')");
+    const parents = table === "card" ? [null] : [null, "parent"];
+    for (const [upper, lower] of [["Ꟑ", "ꟑ"], ["𐕰", "𐖗"]]) {
+      for (const parent of parents) {
+        const insert = (id: string, name: string) => table === "card"
+          ? pool.query("insert into card (id, name, format) values ($1, $2, 'amex')", [id, name])
+          : pool.query(`insert into "${table}" (id, name, "${table === "folder" ? "parent_folder_id" : "folder_id"}") values ($1, $2, $3)`, [id, name, parent]);
+        const id = `${upper}-${parent ?? "root"}`;
+        await insert(id, upper);
+        await expect(insert(`${id}-duplicate`, lower)).rejects.toMatchObject({ code: "23505" });
+      }
+    }
+  });
+
   it.each(["folder", "envelope"])("refuses deletion of a folder referenced by a %s", async (kind) => {
     await pool.query("insert into folder (id, name) values ('parent', 'Home')");
     if (kind === "folder") await pool.query("insert into folder (id, name, parent_folder_id) values ('child', 'Food', 'parent')");
