@@ -108,6 +108,16 @@ describe.sequential("authenticated settings operations", () => {
     await unchanged(() => editCard(second.id, { name: "eXAMPLE", format: "amex" }), cardError);
   });
 
+  it.each([["Ꟑ", "ꟑ"], ["𐕰", "𐖗"]])("rejects the newer Unicode case pair %s/%s through the exported operations", async (upper, lower) => {
+    await signIn();
+    expect(await addFolder({ name: upper, parentFolderId: null })).toEqual({ ok: true });
+    await unchanged(() => addFolder({ name: lower, parentFolderId: null }), { error: "A folder with that name is already in this folder." });
+    expect(await addEnvelope({ name: upper, folderId: null })).toEqual({ ok: true });
+    await unchanged(() => addEnvelope({ name: lower, folderId: null }), { error: "A category with that name is already in this folder." });
+    expect(await addCard({ name: upper, format: "amex" })).toEqual({ ok: true });
+    await unchanged(() => addCard({ name: lower, format: "chase" }), { error: "A card with that name already exists." });
+  });
+
   it("refuses moves into a folder already holding the same folder or category name", async () => {
     await signIn(); const { home, food, groceries } = await seed();
     await addFolder({ name: "Food", parentFolderId: null });
