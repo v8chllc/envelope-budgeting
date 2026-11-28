@@ -2,8 +2,9 @@
 
 A personal envelope-budgeting web app.
 
-The foundation provides magic-link sign-in, a server session gate and a signed-in
-placeholder home with sign-out. Budgeting screens and tables are not present.
+The app provides magic-link sign-in, a server session gate, Settings for a
+folder/category tree and cards, and a signed-in placeholder home with sign-out.
+Categories are envelopes; cards store a name and an Amex or Chase issuer format.
 The code is public; the data is not. Fixtures and examples use made-up values.
 
 ## Local setup
@@ -86,11 +87,55 @@ Run `pnpm dev` through mise and open `/sign-in` in a signed-out browser:
 Compare these three states with the sign-in design. Rendering tests verify the
 exact text; visual design acceptance is a sponsor judgement before merge.
 
+## Inspect Settings
+
+Use the local setup above with synthetic values such as `owner@example.invalid`.
+Run the committed migrations against the local development database, then start
+`mise exec -- pnpm dev`. Never use production data for inspection.
+
+1. Open `/sign-in`, request a link for the configured synthetic allowlisted
+   address, and follow its message in the local Mailpit inbox. The home keeps
+   its "Signed in as" line and Sign out form, with the shared top bar above it.
+2. Choose **Settings**. `/settings` also redirects to `/settings/categories`.
+   With no budgeting rows, the Categories empty state appears. Choose **Top
+   level**, enter `Food`, and choose **Add folder**. Add another top-level
+   folder, `Business`.
+3. Choose `Food` in **In folder** and add the `Archive` folder, then add the
+   `Groceries` and `Dining` categories. Add a top-level `Hosting` category.
+   The tree reads Business, Food, Archive, Dining, Groceries, Hosting, with
+   Archive, Dining and Groceries indented. The folder selector lists Top level,
+   Business, Food and Food › Archive.
+4. Choose **Edit** on Food. Its folder choices exclude Food and Food › Archive.
+   **Cancel** leaves it unchanged. Edit Groceries to rename it or move it to
+   Business, then **Save**. Edit again to move it back. Adding a second `food`
+   folder at top level shows the duplicate error inside the add form. Deleting
+   Food while it holds rows shows the nonempty-folder error inside its edit
+   form. Cancel closes that form. An empty folder or a category can be deleted.
+5. Choose the Settings **Cards** tab. With no cards, the Cards empty state
+   appears. **Add card** opens Name and Issuer format fields. Save synthetic
+   cards such as `Example Amex` with American Express and `Example Chase` with
+   Chase. Edit a card to change its name or issuer format; Cancel discards the
+   edit, and Delete removes the card. A duplicate name shows its error inside
+   the card form.
+6. Compare `/settings/categories` and `/settings/cards` with Figma frames
+   **6 Settings: Categories** and **7 Settings: Cards**. Check the heading,
+   tabs, exact copy, tree/table spacing and shared top bar. The Cards link in
+   the top bar goes to `/`, which remains the placeholder home.
+7. Sign out. `/settings`, `/settings/categories` and `/settings/cards` redirect
+   to `/sign-in`, which has no top bar.
+
+The integration tests reach these pages through real synthetic sessions and
+operation-created rows; rendering tests cover the copy, ordering, form states
+and alerts. Visual acceptance is a sponsor judgement before merge. Settings
+requires the budgeting migration; the production procedure is in
+[deployment.md](docs/deployment.md).
+
 ## Governing documents
 
 - [AGENTS.md](AGENTS.md) — agent rules and workflow profile.
 - [Technical decisions](docs/technical-decisions.md) — stack, authentication,
   data protection and backups.
+- [Budget model](docs/budget-model.md) — folders, categories, cards and naming rules.
 - [Deployment](docs/deployment.md) — production configuration and the sponsor's
   manual migration procedure.
 

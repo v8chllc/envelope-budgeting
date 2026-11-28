@@ -1,8 +1,9 @@
 # Envelope Budgeting — Agent Instructions
 
-Read [README.md](README.md), [docs/technical-decisions.md](docs/technical-decisions.md)
-and [docs/deployment.md](docs/deployment.md) before making changes. They govern
-setup, security and deployment. `package.json` defines the executable checks.
+Read [README.md](README.md), [docs/technical-decisions.md](docs/technical-decisions.md),
+[docs/deployment.md](docs/deployment.md), and [docs/budget-model.md](docs/budget-model.md)
+before making changes. They govern setup, security, deployment and budgeting.
+`package.json` defines the executable checks.
 
 Use the pinned Node and pnpm versions in `mise.toml`. Keep fixtures synthetic,
 using reserved domains such as `example.invalid`. Never read, log or commit
