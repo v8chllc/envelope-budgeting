@@ -126,6 +126,51 @@ describe.sequential("real Better Auth handler with captured delivery", () => {
       expect((await database.select().from(schema.rateLimit)).some((row) => row.key.includes("192.0.2.80"))).toBe(false);
     } finally { clock.mockRestore(); }
   });
+  it("preserves active quota when database writes arrive in reverse timestamp order", async () => {
+    const first = betterAuth(createAuthOptions(config, database, async () => {}));
+    const delayed = betterAuth(createAuthOptions(config, database, async () => {}));
+    const ip = "192.0.2.83";
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now");
+    try {
+      clock.mockReturnValue(start + 55000);
+      expect((await first.handler(request("owner@example.invalid", ip))).status).toBe(200);
+      // A request sampled earlier can reach its upsert after the newer request.
+      clock.mockReturnValue(start);
+      expect((await delayed.handler(request("owner@example.invalid", ip))).status).toBe(200);
+      const rows = await database.select().from(schema.rateLimit);
+      const row = rows.find((entry) => entry.key.includes(ip));
+      expect(row?.requests).toEqual([start + 55000, start]);
+      expect(row?.lastRequest).toBe(start + 55000);
+      clock.mockReturnValue(start + 61000);
+      // Another client triggers cleanup while this client's 55-second entry lives.
+      expect((await first.handler(request("owner@example.invalid", "192.0.2.84"))).status).toBe(200);
+      expect((await database.select().from(schema.rateLimit)).some((entry) => entry.key.includes(ip))).toBe(true);
+      for (let i = 0; i < 4; i++) expect((await first.handler(request("owner@example.invalid", ip))).status).toBe(200);
+      expect((await first.handler(request("owner@example.invalid", ip))).status).toBe(429);
+    } finally { clock.mockRestore(); }
+  });
+  it("calculates retry timing from the earliest active reverse-ordered timestamp", async () => {
+    const first = betterAuth(createAuthOptions(config, database, async () => {}));
+    const delayed = betterAuth(createAuthOptions(config, database, async () => {}));
+    const ip = "192.0.2.85";
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now");
+    try {
+      clock.mockReturnValue(start + 55000);
+      expect((await first.handler(request("owner@example.invalid", ip))).status).toBe(200);
+      clock.mockReturnValue(start);
+      expect((await delayed.handler(request("owner@example.invalid", ip))).status).toBe(200);
+      clock.mockReturnValue(start + 56000);
+      for (let i = 0; i < 3; i++) expect((await first.handler(request("owner@example.invalid", ip))).status).toBe(200);
+      const response = await first.handler(request("owner@example.invalid", ip));
+      expect(response.status).toBe(429);
+      expect(response.headers.get("x-retry-after")).toBe("4");
+      clock.mockReturnValue(start + 60000);
+      expect((await first.handler(request("owner@example.invalid", ip))).status).toBe(200);
+      expect((await first.handler(request("owner@example.invalid", ip))).status).toBe(429);
+    } finally { clock.mockRestore(); }
+  });
   it("denies quota storage failures without leaking database details", async () => {
     await pool.query(`CREATE FUNCTION test_quota_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'private-quota-marker'; END $$`);
     await pool.query(`CREATE TRIGGER test_quota_failure BEFORE INSERT ON rate_limit FOR EACH ROW EXECUTE FUNCTION test_quota_failure()`);

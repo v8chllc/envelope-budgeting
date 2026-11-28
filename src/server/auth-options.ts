@@ -66,9 +66,10 @@ export function createAuthOptions(
             .onConflictDoUpdate({ target: schema.rateLimit.key, set: {
               requests: next,
               count: sql`cardinality(${active}) + 1`,
-              lastRequest: sql`case when cardinality(${active}) < ${rule.max} then ${now} else ${schema.rateLimit.lastRequest} end`,
+              // Older sampled requests may reach this atomic upsert last.
+              lastRequest: sql`case when cardinality(${active}) < ${rule.max} then greatest(${now}::bigint, ${schema.rateLimit.lastRequest}) else ${schema.rateLimit.lastRequest} end`,
             } }).returning();
-          return { allowed: row.count <= rule.max, retryAfter: row.count <= rule.max ? null : Math.max(1, Math.ceil((row.requests[0] + rule.window * 1000 - now) / 1000)) };
+          return { allowed: row.count <= rule.max, retryAfter: row.count <= rule.max ? null : Math.max(1, Math.ceil((Math.min(...row.requests) + rule.window * 1000 - now) / 1000)) };
         } catch {
           return { allowed: false, retryAfter: 60 };
         }
