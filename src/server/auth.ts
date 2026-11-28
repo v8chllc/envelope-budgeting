@@ -1,6 +1,7 @@
 import "server-only";
 
 import { betterAuth } from "better-auth";
+import { nextCookies } from "better-auth/next-js";
 
 import { createAuthOptions } from "./auth-options";
 import { getDatabase } from "./database";
@@ -10,7 +11,8 @@ import { createMailDelivery } from "./mail-delivery";
 
 function createAuth() {
   const config = getServerConfig();
-  return betterAuth(createAuthOptions(config, getDatabase(), createMailDelivery(config), logFailure));
+  const options = createAuthOptions(config, getDatabase(), createMailDelivery(config), logFailure);
+  return betterAuth({ ...options, plugins: [...options.plugins, nextCookies()] });
 }
 
 let auth: ReturnType<typeof createAuth> | undefined;

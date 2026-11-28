@@ -8,8 +8,8 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --exclude \"**/*.integration.test.ts\"",
-    "test:integration": "vitest run --no-file-parallelism src/server/auth.integration.test.ts",
+    "test": "vitest run --exclude \"**/*.integration.test.{ts,tsx}\"",
+    "test:integration": "vitest run --no-file-parallelism .integration.test",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate"
   },
