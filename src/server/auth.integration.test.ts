@@ -106,6 +106,48 @@ describe.sequential("real Better Auth handler with captured delivery", () => {
       for (let i = 0; i < 4; i++) expect((await auth.handler(request("owner@example.invalid", ip))).status).toBe(200);
     } finally { clock.mockRestore(); }
   });
+  it("keeps each accepted request in the rolling quota and prunes expired clients", async () => {
+    const auth = betterAuth(createAuthOptions(config, database, async () => {}));
+    const clock = vi.spyOn(Date, "now");
+    const start = Date.now();
+    try {
+      clock.mockReturnValue(start);
+      expect((await auth.handler(request("owner@example.invalid", "192.0.2.80"))).status).toBe(200);
+      clock.mockReturnValue(start + 55000);
+      for (let i = 0; i < 4; i++) expect((await auth.handler(request("owner@example.invalid", "192.0.2.80"))).status).toBe(200);
+      clock.mockReturnValue(start + 61000);
+      expect((await auth.handler(request("owner@example.invalid", "192.0.2.80"))).status).toBe(200);
+      expect((await auth.handler(request("owner@example.invalid", "192.0.2.80"))).status).toBe(429);
+      clock.mockReturnValue(start + 116000);
+      expect((await auth.handler(request("owner@example.invalid", "192.0.2.81"))).status).toBe(200);
+      expect((await database.select().from(schema.rateLimit)).some((row) => row.key.includes("192.0.2.80"))).toBe(true);
+      clock.mockReturnValue(start + 122000);
+      expect((await auth.handler(request("owner@example.invalid", "192.0.2.82"))).status).toBe(200);
+      expect((await database.select().from(schema.rateLimit)).some((row) => row.key.includes("192.0.2.80"))).toBe(false);
+    } finally { clock.mockRestore(); }
+  });
+  it("denies quota storage failures without leaking database details", async () => {
+    await pool.query(`CREATE FUNCTION test_quota_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'private-quota-marker'; END $$`);
+    await pool.query(`CREATE TRIGGER test_quota_failure BEFORE INSERT ON rate_limit FOR EACH ROW EXECUTE FUNCTION test_quota_failure()`);
+    const logged: string[] = [];
+    const spies = ["error", "warn", "log", "info", "debug"].map((key) => vi.spyOn(console, key as "error").mockImplementation((...values) => { logged.push(values.join(" ")); }));
+    try {
+      const auth = betterAuth(createAuthOptions(config, database, async () => {}));
+      const response = await auth.handler(request("owner@example.invalid", "192.0.2.90"));
+      expect(response.status).toBe(429);
+      const output = logged.join(" ") + await response.text();
+      for (const value of ["private-quota-marker", "192.0.2.90", "/sign-in/magic-link"]) expect(output).not.toContain(value);
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+      await pool.query('DROP TRIGGER test_quota_failure ON rate_limit');
+      await pool.query('DROP FUNCTION test_quota_failure()');
+    }
+  });
+  it("routes auth with a normalized loopback URL", async () => {
+    const urlConfig = parseServerConfig({ ...environment, BETTER_AUTH_URL: "http://localhost:3000\\", AUTH_EMAIL_ALLOWLIST: "owner@example.invalid" });
+    const auth = betterAuth(createAuthOptions(urlConfig, database, async () => {}));
+    expect((await auth.handler(request("owner@example.invalid", "192.0.2.91"))).status).toBe(200);
+  });
   it("suppresses private details in unexpected verification write errors", async () => {
     await pool.query(`CREATE FUNCTION test_verification_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'private-write-marker'; END $$`);
     await pool.query(`CREATE TRIGGER test_verification_failure BEFORE INSERT ON verification FOR EACH ROW EXECUTE FUNCTION test_verification_failure()`);
@@ -127,10 +169,14 @@ describe.sequential("real Better Auth handler with captured delivery", () => {
   it("cannot redeem a delivered link when delivery and cleanup both fail", async () => {
     const links: string[] = [];
     const auth = betterAuth(createAuthOptions(config, database, async (_email, url) => { links.push(url); throw new Error("synthetic delivery failure"); }));
-    const failure = vi.spyOn(database, "delete").mockImplementationOnce(() => { throw new Error("synthetic cleanup failure"); });
+    await pool.query(`CREATE FUNCTION test_cleanup_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic cleanup failure'; END $$`);
+    await pool.query(`CREATE TRIGGER test_cleanup_failure BEFORE DELETE ON verification FOR EACH ROW EXECUTE FUNCTION test_cleanup_failure()`);
     try {
       expect((await auth.handler(request("owner@example.invalid", "192.0.2.60"))).status).toBe(500);
-    } finally { failure.mockRestore(); }
+    } finally {
+      await pool.query("DROP TRIGGER test_cleanup_failure ON verification");
+      await pool.query("DROP FUNCTION test_cleanup_failure()");
+    }
     expect(links).toHaveLength(1);
     expect(await database.select().from(schema.verification)).toHaveLength(1);
     expect((await auth.handler(new Request(links[0], { headers: { "x-forwarded-for": "192.0.2.61" } }))).headers.has("set-cookie")).toBe(false);
@@ -150,7 +196,7 @@ describe.sequential("real Better Auth handler with captured delivery", () => {
     const body = await response.text();
     const token = new URL(links[0]).searchParams.get("token")!;
     for (const value of ["owner@example.invalid", links[0], token, "provider detail"]) { expect(logged.join(" ")).not.toContain(value); expect(body).not.toContain(value); }
-    expect(await database.select().from(schema.verification).where(eq(schema.verification.identifier, createHash("sha256").update(token).digest("hex")))).toHaveLength(0);
+    expect(await database.select().from(schema.verification)).toHaveLength(0);
     const redemption = await auth.handler(new Request(links[0], { headers: { "x-forwarded-for": "192.0.2.41" } }));
     expect(redemption.headers.has("set-cookie")).toBe(false);
     expect(await database.select().from(schema.user)).toHaveLength(0);

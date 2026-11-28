@@ -44,7 +44,7 @@ export function createAuthOptions(
   logFailure?: FailureLogger,
 ) {
   return {
-    baseURL: config.BETTER_AUTH_URL,
+    baseURL: new URL(config.BETTER_AUTH_URL).origin,
     secret: config.BETTER_AUTH_SECRET,
     database: drizzleAdapter(database, { provider: "pg", schema }),
     telemetry: { enabled: false },
@@ -55,14 +55,23 @@ export function createAuthOptions(
     session: { expiresIn: 60 * 60 * 24 * 7, updateAge: 60 * 60 * 24 },
     rateLimit: { enabled: true, storage: "database" as const, customStorage: {
       consume: async (key: string, rule: { window: number; max: number }) => {
-        const now = Date.now();
-        const expired = sql`${schema.rateLimit.lastRequest} <= ${now - rule.window * 1000}`;
-        const [row] = await database.insert(schema.rateLimit).values({ id: randomUUID(), key, count: 1, lastRequest: now })
-          .onConflictDoUpdate({ target: schema.rateLimit.key, set: {
-            count: sql`case when ${expired} then 1 else ${schema.rateLimit.count} + 1 end`,
-            lastRequest: sql`case when ${expired} then ${now} else ${schema.rateLimit.lastRequest} end`,
-          } }).returning();
-        return { allowed: row.count <= rule.max, retryAfter: row.count <= rule.max ? null : Math.max(1, Math.ceil((row.lastRequest + rule.window * 1000 - now) / 1000)) };
+        try {
+          const now = Date.now();
+          // All configured rules expire within 60 seconds. Only remove rows whose
+          // newest accepted request has expired under every configured rule.
+          await database.delete(schema.rateLimit).where(sql`${schema.rateLimit.lastRequest} <= ${now - 60000}`);
+          const active = sql`array(select t from unnest(${schema.rateLimit.requests}) as t where t > ${now - rule.window * 1000})`;
+          const next = sql`case when cardinality(${active}) < ${rule.max} then array_append(${active}, ${now}::bigint) else ${active} end`;
+          const [row] = await database.insert(schema.rateLimit).values({ id: randomUUID(), key, count: 1, lastRequest: now, requests: [now] })
+            .onConflictDoUpdate({ target: schema.rateLimit.key, set: {
+              requests: next,
+              count: sql`cardinality(${active}) + 1`,
+              lastRequest: sql`case when cardinality(${active}) < ${rule.max} then ${now} else ${schema.rateLimit.lastRequest} end`,
+            } }).returning();
+          return { allowed: row.count <= rule.max, retryAfter: row.count <= rule.max ? null : Math.max(1, Math.ceil((row.requests[0] + rule.window * 1000 - now) / 1000)) };
+        } catch {
+          return { allowed: false, retryAfter: 60 };
+        }
       },
     } },
     databaseHooks: {

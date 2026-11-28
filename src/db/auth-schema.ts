@@ -93,6 +93,7 @@ export const rateLimit = pgTable("rate_limit", {
   key: text("key").notNull().unique(),
   count: integer("count").notNull(),
   lastRequest: bigint("last_request", { mode: "number" }).notNull(),
+  requests: bigint("requests", { mode: "number" }).array().notNull().default([]),
 });
 
 export const userRelations = relations(user, ({ many }) => ({

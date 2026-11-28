@@ -1,0 +1,1 @@
+ALTER TABLE "rate_limit" ADD COLUMN "requests" bigint[] DEFAULT '{}' NOT NULL;
