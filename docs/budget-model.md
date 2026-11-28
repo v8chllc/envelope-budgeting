@@ -10,7 +10,9 @@ Names are trimmed before storage and must contain 1 to 100 characters. Names
 are unique case-insensitively among sibling folders, within a folder for
 categories, and across cards. Top-level folders share one sibling set, and
 top-level categories share one category set. Folder and category names use
-separate sets: a folder and category may share a name under the same parent.
+separate sets: a folder and category may share a name under the same parent. Case-insensitive
+comparison uses Unicode simple case folding; the data's license is in
+[third-party-notices.md](third-party-notices.md).
 
 A folder may move with its contents to another folder or the top level. It
 cannot move into itself or a descendant. A category may move between folders
