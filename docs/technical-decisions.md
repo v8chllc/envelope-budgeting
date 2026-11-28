@@ -49,7 +49,7 @@ redirect from `/` and the Settings pages to `/sign-in`; signed-in visitors go
 from `/sign-in` to `/`. Settings operations also validate the session and current
 allowlist before reading or changing budgeting data. Sign-out deletes the session through Better Auth, clears its
 cookie and returns to `/sign-in`. Server checks protect the data boundary;
-client state controls only the sign-in form's presentation.
+client state controls the presentation of sign-in and Settings forms.
 
 The five authentication tables are `user`, `session`, `account`, `verification`
 and `rate_limit`. They use adapter-compatible schema shapes and UTC-aware
