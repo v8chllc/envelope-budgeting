@@ -40,6 +40,9 @@ describe("fail-closed server configuration", () => {
       expect(() => parseServerConfig({ ...local, ...change })).toThrow(/^Invalid server configuration$/);
     }
   });
+  it.each(["http://localhost:3000?", "http://localhost:3000#"])("rejects an empty URL delimiter in %s", (value) => {
+    expect(() => parseServerConfig({ ...local, BETTER_AUTH_URL: value })).toThrow(/^Invalid server configuration$/);
+  });
   it("never includes rejected values in configuration errors", () => {
     for (const change of [{ DATABASE_URL: "private-database-marker" }, { BETTER_AUTH_URL: "private-app-marker" }, { MAIL_FROM_EMAIL: "private-sender-marker" }, { BETTER_AUTH_SECRET: "private-secret-marker" }, { AUTH_EMAIL_ALLOWLIST: "private-address-marker" }, { BETTER_AUTH_URL: "http://user:private@localhost:3000/path" }]) {
       expect(() => parseServerConfig({ ...local, ...change })).toThrow(/^Invalid server configuration$/);

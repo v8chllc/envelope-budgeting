@@ -13,6 +13,9 @@ describe("three sign-in form states", () => {
     if (state === "sent") expect(html).toContain('role="status"');
     if (state === "failed") expect(html).toContain('role="alert"');
   });
+  it("uses POST for native submission before hydration", () => {
+    expect(renderToStaticMarkup(<SignInFormView state="form" />)).toMatch(/<form\b[^>]*\bmethod="post"/);
+  });
   it("reports accepted requests without exposing whether the address is allowed", async () => {
     const fetch = vi.fn().mockResolvedValue(new Response('{"status":true}', { status: 200 }));
     vi.stubGlobal("fetch", fetch);

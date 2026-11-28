@@ -92,6 +92,50 @@ describe.sequential("real Better Auth handler with captured delivery", () => {
     expect(rows.some((row) => row.count >= 5 && row.key.includes("192.0.2.30"))).toBe(true);
     expect((await auth.handler(request("owner@example.invalid", "192.0.2.31"))).status).toBe(200);
   });
+  it("starts a new quota window independent of intervening requests", async () => {
+    const auth = betterAuth(createAuthOptions(config, database, async () => {}));
+    const ip = "192.0.2.32";
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now");
+    try {
+      clock.mockReturnValue(start);
+      expect((await auth.handler(request("owner@example.invalid", ip))).status).toBe(200);
+      clock.mockReturnValue(start + 55000);
+      expect((await auth.handler(request("owner@example.invalid", ip))).status).toBe(200);
+      clock.mockReturnValue(start + 110000);
+      for (let i = 0; i < 4; i++) expect((await auth.handler(request("owner@example.invalid", ip))).status).toBe(200);
+    } finally { clock.mockRestore(); }
+  });
+  it("suppresses private details in unexpected verification write errors", async () => {
+    await pool.query(`CREATE FUNCTION test_verification_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'private-write-marker'; END $$`);
+    await pool.query(`CREATE TRIGGER test_verification_failure BEFORE INSERT ON verification FOR EACH ROW EXECUTE FUNCTION test_verification_failure()`);
+    const logged: string[] = [];
+    const spies = ["error", "warn", "log", "info", "debug"].map((key) => vi.spyOn(console, key as "error").mockImplementation((...values) => { logged.push(values.join(" ")); }));
+    try {
+      const auth = betterAuth(createAuthOptions(config, database, async () => {}));
+      const response = await auth.handler(request("owner@example.invalid", "192.0.2.50"));
+      expect(response.status).toBe(500);
+      const output = logged.join(" ") + await response.text();
+      expect(output).not.toContain("private-write-marker");
+      expect(output).not.toContain("owner@example.invalid");
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+      await pool.query('DROP TRIGGER test_verification_failure ON verification');
+      await pool.query('DROP FUNCTION test_verification_failure()');
+    }
+  });
+  it("cannot redeem a delivered link when delivery and cleanup both fail", async () => {
+    const links: string[] = [];
+    const auth = betterAuth(createAuthOptions(config, database, async (_email, url) => { links.push(url); throw new Error("synthetic delivery failure"); }));
+    const failure = vi.spyOn(database, "delete").mockImplementationOnce(() => { throw new Error("synthetic cleanup failure"); });
+    try {
+      expect((await auth.handler(request("owner@example.invalid", "192.0.2.60"))).status).toBe(500);
+    } finally { failure.mockRestore(); }
+    expect(links).toHaveLength(1);
+    expect(await database.select().from(schema.verification)).toHaveLength(1);
+    expect((await auth.handler(new Request(links[0], { headers: { "x-forwarded-for": "192.0.2.61" } }))).headers.has("set-cookie")).toBe(false);
+    expect(await database.select().from(schema.user)).toHaveLength(0);
+  });
   it("revokes failed delivery and emits no address, link or token in logs or response", async () => {
     const links: string[] = [];
     const logged: string[] = [];

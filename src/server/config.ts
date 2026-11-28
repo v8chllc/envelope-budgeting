@@ -15,7 +15,7 @@ const allowlist = z.string().optional().transform((value, context) => {
 
 const url = z.url().refine((value) => {
   const parsed = new URL(value);
-  return !parsed.username && !parsed.password && !parsed.search && !parsed.hash && parsed.pathname === "/";
+  return !parsed.username && !parsed.password && !value.includes("?") && !value.includes("#") && parsed.pathname === "/";
 }, "Expected a canonical application URL without credentials, path, query, or fragment");
 
 const rawSchema = z.object({

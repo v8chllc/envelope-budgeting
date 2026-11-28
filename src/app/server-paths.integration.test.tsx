@@ -10,6 +10,7 @@ import { parseServerConfig } from "../server/config";
 
 const state = vi.hoisted(() => ({ auth: undefined as unknown, config: undefined as unknown, headers: new Headers() }));
 vi.mock("server-only", () => ({}));
+vi.mock("@/server/database", () => ({ getDatabase: () => database }));
 vi.mock("@/server/auth", () => ({ getAuth: () => state.auth }));
 vi.mock("@/server/env", () => ({ getServerConfig: () => state.config }));
 vi.mock("next/headers", () => ({ headers: async () => state.headers }));
@@ -70,6 +71,14 @@ describe.sequential("exported page and sign-out server paths", () => {
     await expect(signOut()).rejects.toThrow(/^REDIRECT \/sign-in$/);
     expect(await database.select().from(schema.session)).toHaveLength(0);
     await expect(HomePage()).rejects.toThrow(/^REDIRECT \/sign-in$/);
+  });
+  it("does not redirect when revocation fails", async () => {
+    await signIn();
+    const failure = vi.spyOn(database, "delete").mockImplementationOnce(() => { throw new Error("synthetic revocation failure"); });
+    try {
+      await expect(signOut()).rejects.toThrow("synthetic revocation failure");
+      expect(await database.select().from(schema.session)).toHaveLength(1);
+    } finally { failure.mockRestore(); }
   });
   it("denies an existing session after its address is removed from the allowlist", async () => {
     await signIn();
