@@ -1,0 +1,114 @@
+import { createHash } from "node:crypto";
+import { betterAuth } from "better-auth";
+import { eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { Pool } from "pg";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { localTestDatabaseUrl } from "../../tests/support/local-test-db";
+import * as schema from "../db/schema";
+import { createAuthOptions } from "./auth-options";
+import { parseServerConfig } from "./config";
+
+const databaseUrl = localTestDatabaseUrl(process.env.TEST_DATABASE_URL);
+const pool = new Pool({ connectionString: databaseUrl });
+const database = drizzle(pool, { schema });
+const environment = {
+  NODE_ENV: "test", DATABASE_URL: databaseUrl,
+  BETTER_AUTH_URL: "http://localhost:3000", BETTER_AUTH_SECRET: "synthetic-integration-secret-at-least-32-characters",
+  MAIL_FROM_EMAIL: "login@example.invalid", MAIL_DELIVERY: "mailpit", MAILPIT_SMTP_HOST: "127.0.0.1", MAILPIT_SMTP_PORT: "1025",
+};
+const config = parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "owner@example.invalid" });
+function request(email: string, ip: string) {
+  return new Request("http://localhost:3000/api/auth/sign-in/magic-link", {
+    method: "POST", headers: { "content-type": "application/json", origin: "http://localhost:3000", "x-forwarded-for": ip },
+    body: JSON.stringify({ email, callbackURL: "/" }),
+  });
+}
+const observe = async (response: Response) => ({ status: response.status, headers: [...response.headers].sort(), body: await response.text() });
+beforeEach(async () => { await pool.query('TRUNCATE "session", "account", "user", "verification", "rate_limit" CASCADE'); });
+afterAll(async () => { await pool.end(); });
+
+describe.sequential("real Better Auth handler with captured delivery", () => {
+  it("issues one hashed 300-second link and redeems it only once for a seven-day session", async () => {
+    const messages: { email: string; url: string }[] = [];
+    const auth = betterAuth(createAuthOptions(config, database, async (email, url) => { messages.push({ email, url }); }));
+    const start = Date.now();
+    const allowed = await auth.handler(request("owner@example.invalid", "192.0.2.10"));
+    expect(allowed.status).toBe(200);
+    expect(messages).toHaveLength(1);
+    expect(messages[0].email).toBe("owner@example.invalid");
+    const token = new URL(messages[0].url).searchParams.get("token")!;
+    expect(token).toBeTruthy();
+    const rows = await database.select().from(schema.verification);
+    expect(rows).toHaveLength(1);
+    expect(JSON.stringify(rows[0])).not.toContain(token);
+    expect(rows[0].identifier).toBe(createHash("sha256").update(token).digest("hex"));
+    expect(rows[0].expiresAt.getTime() - start).toBeGreaterThanOrEqual(299000);
+    expect(rows[0].expiresAt.getTime() - start).toBeLessThanOrEqual(301000);
+    const other = await auth.handler(request("other@example.invalid", "192.0.2.11"));
+    expect(await observe(other)).toEqual(await observe(allowed));
+    expect(messages).toHaveLength(1);
+    expect(await database.select().from(schema.user).where(eq(schema.user.email, "other@example.invalid"))).toHaveLength(0);
+    const redeemedAt = Date.now();
+    const first = await auth.handler(new Request(messages[0].url, { headers: { "x-forwarded-for": "192.0.2.12" } }));
+    expect(first.headers.get("set-cookie")).toContain("session_token");
+    const sessions = await database.select().from(schema.session);
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0].expiresAt.getTime() - redeemedAt).toBeGreaterThanOrEqual(604799000);
+    expect(sessions[0].expiresAt.getTime() - redeemedAt).toBeLessThanOrEqual(604801000);
+    const second = await auth.handler(new Request(messages[0].url, { headers: { "x-forwarded-for": "192.0.2.13" } }));
+    expect(second.headers.has("set-cookie")).toBe(false);
+    expect(second.headers.get("location")).toContain("INVALID_TOKEN");
+  });
+  it("refuses account creation when a link was issued by another allowlist", async () => {
+    const links: string[] = [];
+    const issuer = betterAuth(createAuthOptions(parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "other@example.invalid" }), database, async (_email, url) => { links.push(url); }));
+    expect((await issuer.handler(request("other@example.invalid", "192.0.2.20"))).status).toBe(200);
+    expect(links).toHaveLength(1);
+    const restricted = betterAuth(createAuthOptions(config, database, async () => { throw new Error("unexpected delivery"); }));
+    const response = await restricted.handler(new Request(links[0], { headers: { "x-forwarded-for": "192.0.2.21" } }));
+    expect(response.headers.has("set-cookie")).toBe(false);
+    expect(await database.select().from(schema.user).where(eq(schema.user.email, "other@example.invalid"))).toHaveLength(0);
+  });
+  it("refuses new sessions for an existing account removed from the allowlist", async () => {
+    const links: string[] = [];
+    const issuer = betterAuth(createAuthOptions(parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "other@example.invalid" }), database, async (_email, url) => { links.push(url); }));
+    await issuer.handler(request("other@example.invalid", "192.0.2.22"));
+    expect((await issuer.handler(new Request(links[0]))).headers.has("set-cookie")).toBe(true);
+    expect(await database.select().from(schema.session)).toHaveLength(1);
+    await issuer.handler(request("other@example.invalid", "192.0.2.23"));
+    const restricted = betterAuth(createAuthOptions(config, database, async () => {}));
+    const response = await restricted.handler(new Request(links[1], { headers: { "x-forwarded-for": "192.0.2.24" } }));
+    expect(response.headers.has("set-cookie")).toBe(false);
+    expect(await database.select().from(schema.session)).toHaveLength(1);
+  });
+  it("persists five requests per IP per 60 seconds and rejects the sixth", async () => {
+    const deliver = vi.fn(async () => {});
+    const auth = betterAuth(createAuthOptions(config, database, deliver));
+    for (let i = 0; i < 5; i++) expect((await auth.handler(request("owner@example.invalid", "192.0.2.30"))).status).toBe(200);
+    expect((await auth.handler(request("owner@example.invalid", "192.0.2.30"))).status).toBe(429);
+    expect(deliver).toHaveBeenCalledTimes(5);
+    const rows = await database.select().from(schema.rateLimit);
+    expect(rows.some((row) => row.count >= 5 && row.key.includes("192.0.2.30"))).toBe(true);
+    expect((await auth.handler(request("owner@example.invalid", "192.0.2.31"))).status).toBe(200);
+  });
+  it("revokes failed delivery and emits no address, link or token in logs or response", async () => {
+    const links: string[] = [];
+    const logged: string[] = [];
+    const failureLogger = vi.fn((failure: unknown) => { logged.push(JSON.stringify(failure)); });
+    const auth = betterAuth(createAuthOptions(config, database, async (email, url) => { links.push(url); throw new Error(`provider detail: ${email} ${url}`); }, failureLogger));
+    const spies = ["error", "warn", "log", "info", "debug"].map((key) => vi.spyOn(console, key as "error").mockImplementation((...values) => { logged.push(values.join(" ")); }));
+    let response: Response;
+    try { response = await auth.handler(request("owner@example.invalid", "192.0.2.40")); } finally { for (const spy of spies) spy.mockRestore(); }
+    expect(response.status).toBeGreaterThanOrEqual(400);
+    expect(links).toHaveLength(1);
+    expect(failureLogger).toHaveBeenCalledExactlyOnceWith({ severity: "error", event: "authentication_delivery_failure", errorCode: "AUTH_DELIVERY_FAILED" });
+    const body = await response.text();
+    const token = new URL(links[0]).searchParams.get("token")!;
+    for (const value of ["owner@example.invalid", links[0], token, "provider detail"]) { expect(logged.join(" ")).not.toContain(value); expect(body).not.toContain(value); }
+    expect(await database.select().from(schema.verification).where(eq(schema.verification.identifier, createHash("sha256").update(token).digest("hex")))).toHaveLength(0);
+    const redemption = await auth.handler(new Request(links[0], { headers: { "x-forwarded-for": "192.0.2.41" } }));
+    expect(redemption.headers.has("set-cookie")).toBe(false);
+    expect(await database.select().from(schema.user)).toHaveLength(0);
+  });
+});

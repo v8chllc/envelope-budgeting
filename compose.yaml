@@ -1,0 +1,24 @@
+services:
+  postgres:
+    image: postgres:17@sha256:29e0bb09c8e7e7fc265ea9f4367de9622e55bae6b0b97e7cce740c2d63c2ebc0
+    environment:
+      POSTGRES_USER: envelope_budgeting
+      POSTGRES_PASSWORD: local_only_envelope_budgeting
+      POSTGRES_DB: envelope_budgeting_dev
+    ports:
+      - "127.0.0.1:54330:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./scripts/local-db-init.sql:/docker-entrypoint-initdb.d/01-test-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U envelope_budgeting -d envelope_budgeting_dev && psql -U envelope_budgeting -d envelope_budgeting_test -Atqc 'SELECT 1'"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+  mailpit:
+    image: axllent/mailpit:v1.31.4@sha256:b68349e3a014b90c5610bfb26b2ae36f3892d7b8cf25ee140c6c71c98d2fcf48
+    ports:
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
+volumes:
+  postgres_data:
