@@ -15,11 +15,13 @@ vi.mock("@/server/database", () => ({ getDatabase: () => database }));
 vi.mock("@/server/auth", () => ({ getAuth: () => state.auth, getSettingsAuth: () => state.auth }));
 vi.mock("@/server/env", () => ({ getServerConfig: () => state.config }));
 vi.mock("next/headers", () => ({ headers: async () => state.headers }));
-vi.mock("next/navigation", () => ({ redirect: (url: string) => { throw new Error("REDIRECT " + url); }, notFound: () => { throw new Error("NOT_FOUND"); }, useRouter: () => ({ push: () => {} }) }));
+vi.mock("next/navigation", () => ({ redirect: (url: string) => { throw new Error("REDIRECT " + url); }, notFound: () => { throw new Error("NOT_FOUND"); }, useRouter: () => ({ push: () => {}, refresh: () => {} }) }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 import HomePage from "./page";
 import SignInPage from "./sign-in/page";
 import { signOut } from "./sign-out";
+import ReconcilePage from "./cards/[id]/reconcile/page";
+import { loadRun, setRowOpen, updateRunBalance } from "../server/run-operations";
 import UploadPage from "./cards/[id]/upload/page";
 import { submitUpload } from "./cards/[id]/upload/actions";
 import { revalidatePath } from "next/cache";
@@ -170,5 +172,57 @@ describe.sequential("Cards and Upload server paths", () => {
     for (const [index, id] of ["upload", "reconcile", "categorize", "split", "done"].entries()) expect(rows[index]).toMatch(new RegExp(`href="/cards/${id}/upload"[^>]*>Upload export</a>`));
     expect(html).not.toContain("Signed in as");
     expect(html.match(/>Sign out<\/button>/g)).toHaveLength(1);
+  });
+});
+
+describe.sequential("Reconcile server paths", () => {
+  const page = (id: string) => ReconcilePage({ params: Promise.resolve({ id }) });
+  it.each(["anonymous", "invalid", "expired", "removed"])("gates Reconcile on the server for a %s session", async (mode) => {
+    if (mode === "expired" || mode === "removed") await signIn();
+    if (mode === "invalid") state.headers = new Headers({ cookie: "better-auth.session_token=invalid" });
+    if (mode === "expired") await pool.query('update "session" set expires_at = now() - interval \'1 day\'');
+    if (mode === "removed") state.config = parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "" });
+    await expect(page("missing")).rejects.toThrow(/^REDIRECT \/sign-in$/);
+  });
+  it("returns 404 for an unknown card and redirects a card without a run to Upload", async () => {
+    await signIn();
+    await expect(page("missing")).rejects.toThrow(/^NOT_FOUND$/);
+    await database.insert(schema.card).values({ id: "amex", name: "Example Amex", format: "amex" });
+    await expect(page("amex")).rejects.toThrow(/^REDIRECT \/cards\/amex\/upload$/);
+  });
+  it("renders the loaded 23-row run in date and position order with saved ticks and figures", async () => {
+    await signIn();
+    await database.insert(schema.card).values({ id: "amex", name: "Example Amex", format: "amex" });
+    const form = new FormData(); form.set("balance", "486.90");
+    const dates = ["11/14/2026", "11/16/2026", "11/15/2026", "11/16/2026"];
+    form.set("file", new File(["Date,Description,Amount\n" + Array.from({ length: 23 }, (_, i) => `${dates[i % dates.length]},Example merchant ${i},${i === 3 ? "-25.45" : "10.00"}`).join("\n")], "synthetic.csv"));
+    expect(await loadRun("amex", form)).toEqual({ ok: true });
+    const [loaded] = await database.select().from(schema.run);
+    const saved = await database.select().from(schema.runRow);
+    const ticked = saved.find((row) => row.position === 4)!;
+    expect(await setRowOpen("amex", ticked.id, true)).toEqual({ ok: true });
+    // Pin only the upload timestamp; all run data and ticks came through the real operations.
+    await pool.query('update "run" set uploaded_at = $1 where id = $2', [new Date("2026-11-15T02:00:00Z"), loaded.id]);
+    const html = renderToStaticMarkup(await page("amex"));
+    expect(html).toContain("Example Amex: reconcile");
+    expect(html).toContain("23 rows loaded Nov 14 · Tick the rows that make up the balance");
+    expect(html).toContain('aria-label="Main navigation"'); expect(html).toContain("Sign out");
+    expect(html).toContain("✓ Upload → "); expect(html).toContain("2. Reconcile");
+    expect(html).toContain("$486.90"); expect(html).toContain("−$25.45"); expect(html).toContain("$512.35");
+    expect(html).toContain("Showing 10 of 23 rows");
+    const rows = [...html.matchAll(/<tr class="border-t[^>]*>(.*?)<\/tr>/g)].map((match) => match[1]);
+    const expected = saved.sort((a,b) => b.date.localeCompare(a.date) || a.position - b.position).slice(0, 10);
+    expect(rows).toHaveLength(10);
+    for (const [i,row] of expected.entries()) {
+      expect(rows[i]).toContain(row.description);
+      if (row.id === ticked.id) { expect(rows[i]).toMatch(/checked=""/); expect(rows[i]).toContain('/>Open</label>'); }
+      else { expect(rows[i]).not.toMatch(/checked=""/); expect(rows[i]).toContain('/>Not open</label>'); }
+    }
+    expect(rows[0]).toContain("Nov 16"); expect(rows[0]).toContain("Example merchant 1");
+    expect(rows[1]).toContain("Example merchant 3");
+    expect(rows[1]).toMatch(/<td[^>]*><\/td><td[^>]*>−\$25.45<\/td>/);
+    expect(await updateRunBalance("amex", "10.00")).toEqual({ ok: true });
+    const reloaded = renderToStaticMarkup(await page("amex"));
+    expect(reloaded).toContain("$35.45"); expect(reloaded).toContain('checked=""');
   });
 });
