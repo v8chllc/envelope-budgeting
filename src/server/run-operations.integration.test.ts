@@ -313,10 +313,10 @@ describe.sequential("authenticated run operations", () => {
     if (categorize?.kind !== "run") throw new Error("Expected category snapshot");
     expect(categorize.rows.map((row) => row.description)).toEqual(["Example refund", "Example debit", "Example credit", "Example allowance"]);
     expect(categorize.categories).toEqual([
-      { id: "root", path: "Allowance", group: null },
-      { id: "negative", path: "Food › Dining", group: "Food" },
-      { id: "zero", path: "Food › Zero", group: "Food" },
-      { id: "archived", path: "Food › Archive › Other", group: "Food › Archive" },
+      { id: "root", path: "Allowance", folderId: null, group: null },
+      { id: "negative", path: "Food › Dining", folderId: "food", group: "Food" },
+      { id: "zero", path: "Food › Zero", folderId: "food", group: "Food" },
+      { id: "archived", path: "Food › Archive › Other", folderId: "archive", group: "Food › Archive" },
     ]);
     const split = await getSplit(amexCard.id);
     if (split?.kind !== "run") throw new Error("Expected split snapshot");
@@ -326,6 +326,34 @@ describe.sequential("authenticated run operations", () => {
       { path: "Food › Dining", amountCents: -2545 }, { path: "Allowance", amountCents: 8412 },
     ]);
     expect(split.totalCents).toBe(5867);
+  });
+
+  it("carries stable folder IDs for ambiguous picker headings in Settings folder order", async () => {
+    await signIn(); const { amexCard } = await seedCards();
+    await database.insert(schema.folder).values([
+      { id: "food", name: "Food" }, { id: "flat-fruit", name: "Food › Fruit" }, { id: "top-level", name: "top-level" },
+    ]);
+    await database.insert(schema.folder).values([
+      { id: "nested-fruit", name: "Fruit", parentFolderId: "food" },
+      { id: "vegetables", name: "Vegetables", parentFolderId: "food" },
+    ]);
+    await database.insert(schema.envelope).values([
+      { id: "root", name: "Allowance" },
+      { id: "flat", name: "Pears", folderId: "flat-fruit" },
+      { id: "named-root", name: "Shared", folderId: "top-level" },
+      { id: "between", name: "Carrots", folderId: "vegetables" },
+      { id: "nested", name: "Apples", folderId: "nested-fruit" },
+    ]);
+    await loadRun(amexCard.id, upload("amex-platinum"));
+    const snapshot = await getCategorize(amexCard.id);
+    if (snapshot?.kind !== "run") throw new Error("Expected run");
+    expect(snapshot.categories).toEqual([
+      { id: "root", path: "Allowance", folderId: null, group: null },
+      { id: "nested", path: "Food › Fruit › Apples", folderId: "nested-fruit", group: "Food › Fruit" },
+      { id: "between", path: "Food › Vegetables › Carrots", folderId: "vegetables", group: "Food › Vegetables" },
+      { id: "flat", path: "Food › Fruit › Pears", folderId: "flat-fruit", group: "Food › Fruit" },
+      { id: "named-root", path: "top-level › Shared", folderId: "top-level", group: "top-level" },
+    ]);
   });
 
   it("marks only a Split ready current run done and rejects Categorize, Done and replaced identities", async () => {
