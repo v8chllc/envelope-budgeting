@@ -30,7 +30,7 @@ export function UploadView({ card, cards, filename, preview, error, failure, pen
     message = "This file has no transaction rows, so nothing was loaded. Download the export again from the issuer’s site.";
   } else if (problem?.kind === "missing_card") {
     message = "This card is no longer available, so nothing was loaded.";
-  } else if (problem?.kind === "bad_description") {
+  } else if (problem?.kind === "bad_row" && problem.reason === "description") {
     zone = `Row ${problem.row} can't be read · Drop another file to replace`;
     message = `Row ${problem.row} has a description that can't be read, so nothing was loaded.`;
   } else if (problem?.kind === "bad_row") {
