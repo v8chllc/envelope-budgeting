@@ -2,7 +2,7 @@
 
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { card, run, runRow } from "../db/budget-schema";
 import { compareNames } from "../lib/budget-tree";
 import { amex } from "../lib/transformers/amex";
@@ -66,4 +66,53 @@ export async function getCardsHome() {
       return { ...selectedCard, run: { ...latest, openTotalCents, differenceCents, step } };
     });
   });
+}
+
+export type ReconcileResult = { ok: true } | { error: { kind: "not_found" | "balance_error" } } | null;
+
+/** Read the card, its current run and every row from one snapshot. */
+export async function getReconcile(cardId: string) {
+  if (!await getSettingsSession()) return null;
+  if (typeof cardId !== "string") return { kind: "not_found" } as const;
+  return getDatabase().transaction(async (tx) => {
+    await tx.execute(sql`set transaction isolation level repeatable read, read only`);
+    const [selectedCard] = await tx.select().from(card).where(eq(card.id, cardId));
+    if (!selectedCard) return { kind: "not_found" } as const;
+    const [latest] = await tx.select().from(run).where(eq(run.cardId, cardId));
+    if (!latest) return { kind: "no_run", card: selectedCard } as const;
+    const rows = await tx.select().from(runRow).where(eq(runRow.runId, latest.id)).orderBy(desc(runRow.date), asc(runRow.position));
+    return { kind: "run", card: selectedCard, run: latest, rows } as const;
+  });
+}
+
+export async function setRowOpen(cardId: string, rowId: string, open: boolean): Promise<ReconcileResult> {
+  if (!await getSettingsSession()) return null;
+  if (typeof cardId !== "string" || typeof rowId !== "string" || typeof open !== "boolean") return { error: { kind: "not_found" } };
+  try {
+    return await getDatabase().transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(169883, 2)`);
+      const [latest] = await tx.select().from(run).where(eq(run.cardId, cardId));
+      if (!latest) return { error: { kind: "not_found" } };
+      const changed = await tx.update(runRow).set({ open }).where(and(eq(runRow.id, rowId), eq(runRow.runId, latest.id))).returning({ id: runRow.id });
+      return changed.length ? { ok: true } : { error: { kind: "not_found" } };
+    });
+  } catch {
+    throw new Error("Unable to save this row.");
+  }
+}
+
+export async function updateRunBalance(cardId: string, value: string): Promise<ReconcileResult> {
+  if (!await getSettingsSession()) return null;
+  const balanceCents = typeof value === "string" ? parseCents(value) : null;
+  if (balanceCents === null) return { error: { kind: "balance_error" } };
+  if (typeof cardId !== "string") return { error: { kind: "not_found" } };
+  try {
+    return await getDatabase().transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(169883, 2)`);
+      const changed = await tx.update(run).set({ balanceCents }).where(eq(run.cardId, cardId)).returning({ id: run.id });
+      return changed.length ? { ok: true } : { error: { kind: "not_found" } };
+    });
+  } catch {
+    throw new Error("Unable to save the card balance.");
+  }
 }
