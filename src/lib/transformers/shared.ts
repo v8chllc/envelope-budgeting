@@ -3,7 +3,8 @@ export type TransformResult =
   | { kind: "rows"; rows: TransactionRow[] }
   | { kind: "columns_mismatch" }
   | { kind: "no_rows" }
-  | { kind: "bad_row"; row: number };
+  | { kind: "bad_row"; row: number }
+  | { kind: "bad_description"; row: number };
 
 /** Whole decimal cents; the same grammar is used for issuer amounts and balances. */
 export function parseCents(value: string): number | null {
@@ -64,8 +65,17 @@ export function transform(csv: string, dateHeader: string, sign: 1 | -1): Transf
     const date = calendarDate(record[columns[0]] ?? "");
     const amount = parseCents(record[columns[2]] ?? "");
     const description = (record[columns[1]] ?? "").trim();
-    if (!date || amount === null || description.includes("\0")) return { kind: "bad_row", row: index };
+    if (!date || amount === null) return { kind: "bad_row", row: index };
+    if (description.includes("\0")) return { kind: "bad_description", row: index };
     rows.push({ date, description, amountCents: amount === 0 ? 0 : sign * amount, position: index });
   }
   return rows.length ? { kind: "rows", rows } : { kind: "no_rows" };
+}
+
+/** Preserve the full input for validation, then send a bounded decimal value. */
+export function normalizeBalance(value: string): string | null {
+  const cents = parseCents(value);
+  if (cents === null) return null;
+  const absolute = Math.abs(cents);
+  return `${cents < 0 ? "-" : ""}${Math.floor(absolute / 100)}.${String(absolute % 100).padStart(2, "0")}`;
 }

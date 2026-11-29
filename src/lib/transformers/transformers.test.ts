@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { amex } from "./amex";
 import { chase } from "./chase";
-import { parseCents } from "./shared";
+import { normalizeBalance, parseCents } from "./shared";
 
 const fixture = (name: string) => readFileSync(`tests/fixtures/${name}.csv`, "utf8");
 
@@ -49,7 +49,7 @@ describe("issuer transformers", () => {
       expect(convert(`${dateHeader},Description,Amount\n11/14/2026,Example,1.00\n02/30/2026,Example,2.00`)).toEqual({ kind: "bad_row", row: 2 });
     });
     it("rejects NUL descriptions with the data-row number", () => {
-      expect(convert(`${dateHeader},Description,Amount\n11/14/2026,Example,1.00\n11/15/2026,bad\0description,2.00`)).toEqual({ kind: "bad_row", row: 2 });
+      expect(convert(`${dateHeader},Description,Amount\n11/14/2026,Example,1.00\n11/15/2026,bad\0description,2.00`)).toEqual({ kind: "bad_description", row: 2 });
     });
     it("identifies the data-row number of an unreadable amount", () => {
       expect(convert(`${dateHeader},Description,Amount\n11/14/2026,Example,1.00\n11/15/2026,Example,12.345`)).toEqual({ kind: "bad_row", row: 2 });
@@ -74,4 +74,10 @@ describe("whole-cent decimal parsing", () => {
   it.each(["", "12.345", "1,23.45", "1e3", "Infinity", "9007199254740992"])("rejects an unreadable or inexact decimal %s", (input) => {
     expect(parseCents(input)).toBeNull();
   });
+});
+
+it("validates the entire balance before normalizing it", () => {
+  expect(normalizeBalance(" ".repeat(30) + "1820.35")).toBe("1820.35");
+  expect(normalizeBalance("0".repeat(40) + "12.50")).toBe("12.50");
+  expect(normalizeBalance(" ".repeat(30) + "1820.35x")).toBeNull();
 });
