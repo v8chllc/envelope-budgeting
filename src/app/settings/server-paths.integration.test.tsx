@@ -78,8 +78,9 @@ describe.sequential("Settings exported page paths", () => {
       expect(html).toContain("Sign out");
     }
     const home = renderToStaticMarkup(await HomePage());
-    expect(home).toContain("Signed in as owner@example.invalid");
-    expect(home.match(/>Sign out<\/button>/g)).toHaveLength(2);
+    expect(home).toMatch(/<h1[^>]*>Cards<\/h1>/);
+    expect(home).not.toContain("Signed in as");
+    expect(home.match(/>Sign out<\/button>/g)).toHaveLength(1);
     state.headers = new Headers();
     const signInHtml = renderToStaticMarkup(await SignInPage());
     expect(signInHtml).not.toContain('aria-label="Main navigation"');

@@ -3,7 +3,8 @@
 A personal envelope-budgeting web app.
 
 The app provides magic-link sign-in, a server session gate, Settings for a
-folder/category tree and cards, and a signed-in placeholder home with sign-out.
+folder/category tree and cards, issuer-export Upload, and a Cards home showing
+each card's latest run.
 Categories are envelopes; cards store a name and an Amex or Chase issuer format.
 The code is public; the data is not. Fixtures and examples use made-up values.
 
@@ -107,7 +108,7 @@ Run `pnpm dev` through mise and open `/sign-in` in a signed-out browser:
 2. **Link sent:** enter a valid synthetic address and submit. An accepted
    request displays the link-sent message whether or not that address is in
    the allowlist. For an allowed address, open its message in Mailpit and use
-   the link to reach the placeholder home; sign out to return.
+   the link to reach the Cards home; sign out to return.
 3. **Send failed:** from the same browser, submit six times within 60 seconds.
    The sixth request receives HTTP 429 and displays the send-failed message.
    The field and submit button remain visible. Wait for the limit window to
@@ -123,8 +124,8 @@ Run the committed migrations against the local development database, then start
 `mise exec -- pnpm dev`. Never use production data for inspection.
 
 1. Open `/sign-in`, request a link for the configured synthetic allowlisted
-   address, and follow its message in the local Mailpit inbox. The home keeps
-   its "Signed in as" line and Sign out form, with the shared top bar above it.
+   address, and follow its message in the local Mailpit inbox. The Cards home
+   has the shared top bar, including Sign out.
 2. Choose **Settings**. `/settings` also redirects to `/settings/categories`.
    With no budgeting rows, the Categories empty state appears. Choose **Top
    level**, enter `Food`, and choose **Add folder**. Add another top-level
@@ -149,7 +150,7 @@ Run the committed migrations against the local development database, then start
 6. Compare `/settings/categories` and `/settings/cards` with Figma frames
    **6 Settings: Categories** and **7 Settings: Cards**. Check the heading,
    tabs, exact copy, tree/table spacing and shared top bar. The Cards link in
-   the top bar goes to `/`, which remains the placeholder home.
+   the top bar goes to the Cards home at `/`.
 7. Sign out. `/settings`, `/settings/categories` and `/settings/cards` redirect
    to `/sign-in`, which has no top bar.
 
@@ -158,6 +159,47 @@ operation-created rows; rendering tests cover the copy, ordering, form states
 and alerts. Visual acceptance is a sponsor judgement before merge. Settings
 requires the budgeting migration; the production procedure is in
 [deployment.md](docs/deployment.md).
+
+## Inspect Cards and Upload with synthetic exports
+
+Use the local setup and synthetic allowlisted address above. Migrate the local
+schema, start `mise exec -- pnpm dev`, and sign in through Mailpit. Never use
+real exports, account data or production services for inspection.
+
+1. With no cards, open `/`: it shows **No cards yet**, the explanatory copy and
+   **Add a card** linking to Settings. Add `Example Amex` and `Example Chase`
+   with their corresponding formats in `/settings/cards`.
+2. Return to `/`. Both cards show **Upload**, four em dashes and **Upload
+   export**. Choose the Amex card's action. Its route is
+   `/cards/<card id>/upload`; the Card selector navigates between the two cards.
+3. Before choosing a file, check the stepper, balance label, empty drop zone,
+   disabled **Load rows**, footnote and **Cancel** link to `/`.
+4. Enter `1,820.35` and click the drop zone to choose the committed synthetic
+   export `tests/fixtures/amex-platinum.csv`. Check the file name, six-row count,
+   first-five-row preview, Debit/Credit signs and **Load 6 rows**. The sixth
+   transaction is excluded from the preview but included when loading.
+5. Drop `tests/fixtures/chase.csv` onto the Amex zone. The columns-mismatch
+   state shows its zone copy and alert. Drop another file to replace it.
+   For the empty-file state, create a synthetic export containing only
+   `Date,Description,Amount` and drop it on the Amex zone. For the bad-row
+   state, add `02/30/2026,Example merchant,12.00` as its first data row.
+6. Choose the Amex Platinum fixture again, leave the balance blank, and choose
+   **Load 6 rows** to see the balance error under its field. Enter `1820.35`
+   and load. The app returns to `/`: its balance is `$1,820.35`, open total is
+   `$0.00`, difference is `$1,820.35` and step is **Reconcile**. The upload date
+   uses America/Chicago; rows remain unticked.
+7. Upload `tests/fixtures/amex-business.csv` to the same card with a different
+   balance. It replaces that card's latest run without retaining history.
+   On the Chase upload page, use `tests/fixtures/chase.csv` and balance `-12.50`
+   to inspect the negative balance/difference and reversed issuer signs.
+8. Compare `/` and the Upload states with Figma frames **1 Cards**, **1a Cards:
+   no cards yet**, **2 Upload**, **2a Upload: no file yet**, **2b Upload: columns
+   don’t match** and **2c Upload: empty file**. F4 offers **Upload export** on
+   every card; Reconcile, Categorize and Split screens/actions are not present.
+
+Rendering tests check exact Upload copy and preview states. Server-path
+integration tests cover Cards figures, session gates and the actual load action.
+Visual acceptance remains sponsor judgement before merge.
 
 ## Governing documents
 

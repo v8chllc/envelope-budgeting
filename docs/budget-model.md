@@ -40,10 +40,41 @@ name uniqueness, supported card formats and restrictive folder references.
 Settings mutations validate ancestry within a transaction and serialize
 hierarchy changes to prevent concurrent moves from creating a cycle.
 
-There are no run or transaction-row tables yet. Categories and cards can be
-deleted; restrictions involving a card's latest run belong with those tables.
-The Categories footnote describes that planned category restriction. Upload,
-category imports and the searchable category picker are not implemented.
+Each card has at most one `run`, enforced by a unique card reference. A run
+holds `uploaded_at`, `balance_cents` and optional `done_at`. A new upload replaces
+the previous run and all its rows in one transaction; no history is retained.
+Deleting a card cascades to its run and rows. Deleting a category referenced by
+any run row is refused without changing data.
+
+A `run_row` holds its file-order position, calendar date, trimmed description,
+signed `amount_cents`, `open` (initially false) and optional envelope reference.
+Only open rows contribute to the open total. Difference is the entered balance
+minus that total. A card with no run is at Upload. Otherwise the step is
+Reconcile while difference is nonzero, then Categorize while any open row lacks
+an envelope, then Split ready, or Done once `done_at` is set. Cards figures are
+read from one consistent database snapshot. F4 provides Upload export for every
+card; later screens and their actions are not implemented.
+
+## Issuer exports
+
+Files are parsed in memory and never saved. The Amex transformer requires
+`Date`, `Description` and `Amount`; Chase requires `Transaction Date`,
+`Description` and `Amount`. Headers are trimmed, a leading byte-order mark is
+ignored, and extra columns are discarded. In particular `Card Member`,
+`Account #`, receipt, category and memo values never enter run storage.
+
+CSV quoting preserves commas and quoted newlines. Blank data records are
+skipped, descriptions are trimmed, and dates must be real `MM/DD/YYYY` calendar
+dates. Decimal amounts become whole cents: charges are positive and payments
+or credits negative. Amex keeps its issuer sign; Chase reverses it. A transformer
+returns converted rows, columns_mismatch, no_rows, or bad_row with the data-row
+number. Its output contains only date, description, signed cents and position.
+
+The Upload preview shows the first five converted rows. Loading always checks
+the server session and re-parses the original file using the card's stored
+issuer format. Invalid files or balances leave the existing run unchanged.
+Loading and Settings mutations share a transaction lock so card changes and
+replacement cannot conflict. The file name and original file are not persisted.
 
 Migrations are additive and run explicitly. The sponsor takes a manual Neon
 snapshot and runs the production migration after merge, following

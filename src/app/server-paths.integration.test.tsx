@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { betterAuth } from "better-auth";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
@@ -11,13 +12,17 @@ import { parseServerConfig } from "../server/config";
 const state = vi.hoisted(() => ({ auth: undefined as unknown, config: undefined as unknown, headers: new Headers() }));
 vi.mock("server-only", () => ({}));
 vi.mock("@/server/database", () => ({ getDatabase: () => database }));
-vi.mock("@/server/auth", () => ({ getAuth: () => state.auth }));
+vi.mock("@/server/auth", () => ({ getAuth: () => state.auth, getSettingsAuth: () => state.auth }));
 vi.mock("@/server/env", () => ({ getServerConfig: () => state.config }));
 vi.mock("next/headers", () => ({ headers: async () => state.headers }));
-vi.mock("next/navigation", () => ({ redirect: (url: string) => { throw new Error("REDIRECT " + url); } }));
+vi.mock("next/navigation", () => ({ redirect: (url: string) => { throw new Error("REDIRECT " + url); }, notFound: () => { throw new Error("NOT_FOUND"); }, useRouter: () => ({ push: () => {} }) }));
+vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 import HomePage from "./page";
 import SignInPage from "./sign-in/page";
 import { signOut } from "./sign-out";
+import UploadPage from "./cards/[id]/upload/page";
+import { submitUpload } from "./cards/[id]/upload/actions";
+import { revalidatePath } from "next/cache";
 
 const databaseUrl = localTestDatabaseUrl(process.env.TEST_DATABASE_URL);
 const pool = new Pool({ connectionString: databaseUrl });
@@ -33,7 +38,7 @@ const auth = betterAuth(createAuthOptions(config, database, async (_email, url) 
 state.auth = auth;
 state.config = config;
 beforeEach(async () => {
-  await pool.query('TRUNCATE "session", "account", "user", "verification", "rate_limit" CASCADE');
+  await pool.query('TRUNCATE "card", "envelope", "folder", "session", "account", "user", "verification", "rate_limit" CASCADE');
   state.headers = new Headers(); state.config = config; links.length = 0;
 });
 afterAll(async () => { await pool.end(); });
@@ -61,7 +66,11 @@ describe.sequential("exported page and sign-out server paths", () => {
   it("renders a real authenticated session and redirects the signed-in sign-in page", async () => {
     await signIn();
     const html = renderToStaticMarkup(await HomePage());
-    expect(html).toContain("Signed in as owner@example.invalid");
+    expect(html).toMatch(/<h1[^>]*>Cards<\/h1>/);
+    expect(html).not.toContain("Signed in as");
+    expect(html).toContain("No cards yet");
+    expect(html).toContain("Add a card in Settings, then upload its first export here.");
+    expect(html).toMatch(/href="\/settings\/cards"[^>]*>Add a card<\/a>/);
     expect(html).toContain("Sign out");
     await expect(SignInPage()).rejects.toThrow(/^REDIRECT \/$/);
   });
@@ -92,5 +101,72 @@ describe.sequential("exported page and sign-out server paths", () => {
     await signIn();
     state.config = parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "" });
     await expect(HomePage()).rejects.toThrow(/^REDIRECT \/sign-in$/);
+  });
+});
+
+
+describe.sequential("Cards and Upload server paths", () => {
+  const uploadPage = (id: string) => UploadPage({ params: Promise.resolve({ id }) });
+  it.each(["anonymous", "invalid", "expired", "removed"])("gates the Upload page and action for a %s session", async (mode) => {
+    if (mode === "expired" || mode === "removed") await signIn();
+    if (mode === "invalid") state.headers = new Headers({ cookie: "better-auth.session_token=invalid" });
+    if (mode === "expired") await pool.query('update "session" set expires_at = now() - interval \'1 day\'');
+    if (mode === "removed") state.config = parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "" });
+    await expect(uploadPage("missing")).rejects.toThrow(/^REDIRECT \/sign-in$/);
+    await expect(submitUpload("missing", new FormData())).rejects.toThrow(/^REDIRECT \/sign-in$/);
+  });
+
+  it("returns 404 for an unknown card and renders all card choices for a known one", async () => {
+    await signIn();
+    await expect(uploadPage("missing")).rejects.toThrow(/^NOT_FOUND$/);
+    await database.insert(schema.card).values([{ id: "amex", name: "Example Amex", format: "amex" }, { id: "chase", name: "Example Chase", format: "chase" }]);
+    const html = renderToStaticMarkup(await uploadPage("amex"));
+    expect(html).toContain("Example Amex: upload export");
+    expect(html).toMatch(/<option value="amex" selected="">Example Amex<\/option>/);
+    expect(html).toMatch(/<option value="chase">Example Chase<\/option>/);
+    expect(html).toContain('aria-label="Main navigation"');
+    expect(html).toContain("Sign out");
+  });
+
+  it("loads the original file through the page action, reports validation and redirects home on success", async () => {
+    await signIn();
+    await database.insert(schema.card).values({ id: "amex", name: "Example Amex", format: "amex" });
+    const form = new FormData();
+    form.set("balance", "unreadable");
+    form.set("file", new File([readFileSync("tests/fixtures/amex-platinum.csv", "utf8")], "synthetic.csv"));
+    expect(await submitUpload("amex", form)).toEqual({ kind: "balance_error" });
+    expect(await database.select().from(schema.run)).toHaveLength(0);
+    form.set("balance", "1,820.35");
+    await expect(submitUpload("amex", form)).rejects.toThrow(/^REDIRECT \/$/);
+    expect(revalidatePath).toHaveBeenCalledWith("/");
+    expect(await database.select().from(schema.run)).toMatchObject([{ cardId: "amex", balanceCents: 182035 }]);
+    expect(await database.select().from(schema.runRow)).toHaveLength(6);
+  });
+
+  it("renders each card's figures, pinned dates and money, step and Upload export link", async () => {
+    await signIn();
+    await database.insert(schema.envelope).values({ id: "category", name: "Example" });
+    for (const [id, name] of [["done", "E Done"], ["split", "D Split"], ["reconcile", "B Reconcile"], ["upload", "A Upload"], ["categorize", "C Categorize"]]) {
+      await database.insert(schema.card).values({ id, name, format: "amex" });
+      if (id === "upload") continue;
+      await database.insert(schema.run).values({ id, cardId: id, uploadedAt: new Date("2026-11-15T02:00:00Z"), balanceCents: id === "reconcile" ? 124018 : 1000, doneAt: id === "done" ? new Date("2026-11-15T02:00:00Z") : null });
+      await database.insert(schema.runRow).values([
+        { id: id + "-open", runId: id, position: 1, date: "2026-11-14", description: "Synthetic open", amountCents: id === "reconcile" ? 126563 : 1000, open: true, envelopeId: id === "categorize" ? null : "category" },
+        { id: id + "-closed", runId: id, position: 2, date: "2026-11-14", description: "Synthetic closed", amountCents: 50000 },
+      ]);
+    }
+    const html = renderToStaticMarkup(await HomePage());
+    const rows = [...html.matchAll(/<tr class="border-t[^>]*>(.*?)<\/tr>/g)].map((match) => match[1]);
+    const text = (value: string) => value.replace(/<[^>]*>/g, "");
+    expect(rows.map((row) => text(row.match(/<th[^>]*>(.*?)<\/th>/)![1]))).toEqual(["A Upload", "B Reconcile", "C Categorize", "D Split", "E Done"]);
+    expect(rows[0].match(/—/g)).toHaveLength(4);
+    expect(text(rows[0])).toContain("Upload");
+    for (const value of ["Nov 14", "$1,240.18", "$1,265.63", "−$25.45", "Reconcile"]) expect(text(rows[1])).toContain(value);
+    for (const [index, step] of [[2, "Categorize"], [3, "Split ready"], [4, "Done"]] as const) {
+      for (const value of ["Nov 14", "$10.00", "$0.00", step]) expect(text(rows[index])).toContain(value);
+    }
+    for (const [index, id] of ["upload", "reconcile", "categorize", "split", "done"].entries()) expect(rows[index]).toMatch(new RegExp(`href="/cards/${id}/upload"[^>]*>Upload export</a>`));
+    expect(html).not.toContain("Signed in as");
+    expect(html.match(/>Sign out<\/button>/g)).toHaveLength(1);
   });
 });

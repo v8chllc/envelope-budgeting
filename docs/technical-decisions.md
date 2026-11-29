@@ -45,16 +45,16 @@ secret. Better Auth's general logger and Next's development request logging are
 disabled to prevent sensitive query strings from reaching logs.
 
 Every page reads the session on the server. Anonymous or invalid sessions
-redirect from `/` and the Settings pages to `/sign-in`; signed-in visitors go
-from `/sign-in` to `/`. Settings operations also validate the session and current
-allowlist before reading or changing budgeting data. Sign-out deletes the session through Better Auth, clears its
+redirect from `/` and the Settings and Upload pages to `/sign-in`; signed-in
+visitors go from `/sign-in` to `/`. Settings and run operations also validate
+the session and current allowlist before reading or changing budgeting data. Sign-out deletes the session through Better Auth, clears its
 cookie and returns to `/sign-in`. Server checks protect the data boundary;
 client state controls the presentation of sign-in and Settings forms.
 
 The five authentication tables are `user`, `session`, `account`, `verification`
 and `rate_limit`. They use adapter-compatible schema shapes and UTC-aware
-timestamps. The budgeting tables are `folder`, `envelope` and `card`, governed
-by [budget-model.md](budget-model.md). Committed Drizzle migrations are run
+timestamps. The budgeting tables are `folder`, `envelope`, `card`, `run` and
+`run_row`, governed by [budget-model.md](budget-model.md). Committed Drizzle migrations are run
 explicitly, never as part of an application build.
 
 ## Financial data protection
@@ -62,9 +62,9 @@ explicitly, never as part of an application build.
 Provider encryption protects data at rest; no additional application-level
 encryption layer is used. Uploaded files are parsed in memory and never stored.
 Transformers retain only date, description and amount, never card or account
-numbers. These rules constrain future import work; budgeting storage currently
-contains only folders, categories and card names/formats, with no transaction
-rows or upload feature.
+numbers. Server-side Upload re-parses the original file before atomically
+replacing the card's latest run. Run rows retain only converted transaction
+fields and workflow references, as defined in the budget model.
 
 No real account data, issuer or Goodbudget export, transaction data, database
 dump or secret belongs in Git, fixtures, logs or screenshots. CSV files are
