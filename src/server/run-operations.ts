@@ -68,7 +68,7 @@ export async function getCardsHome() {
   });
 }
 
-export type ReconcileResult = { ok: true } | { error: { kind: "not_found" | "balance_error" } } | null;
+export type ReconcileResult = { ok: true } | { error: { kind: "not_found" | "balance_error" | "conflict" } } | null;
 
 /** Read the card, its current run and every row from one snapshot. */
 export async function getReconcile(cardId: string) {
@@ -101,7 +101,7 @@ export async function setRowOpen(cardId: string, rowId: string, open: boolean): 
   }
 }
 
-export async function updateRunBalance(cardId: string, value: string): Promise<ReconcileResult> {
+export async function updateRunBalance(cardId: string, value: string, expectedRunId: string): Promise<ReconcileResult> {
   if (!await getSettingsSession()) return null;
   const balanceCents = typeof value === "string" ? parseCents(value) : null;
   if (balanceCents === null) return { error: { kind: "balance_error" } };
@@ -109,8 +109,12 @@ export async function updateRunBalance(cardId: string, value: string): Promise<R
   try {
     return await getDatabase().transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(169883, 2)`);
-      const changed = await tx.update(run).set({ balanceCents }).where(eq(run.cardId, cardId)).returning({ id: run.id });
-      return changed.length ? { ok: true } : { error: { kind: "not_found" } };
+      const [latest] = await tx.select().from(run).where(eq(run.cardId, cardId));
+      if (!latest) return { error: { kind: "not_found" } };
+      // The rendered identity is a precondition, never a resource selector.
+      if (typeof expectedRunId !== "string" || latest.id !== expectedRunId) return { error: { kind: "conflict" } };
+      await tx.update(run).set({ balanceCents }).where(eq(run.id, latest.id));
+      return { ok: true };
     });
   } catch {
     throw new Error("Unable to save the card balance.");

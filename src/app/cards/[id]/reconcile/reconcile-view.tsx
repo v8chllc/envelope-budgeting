@@ -51,8 +51,12 @@ export function Reconcile({ card, run, rows: initialRows }: Props) {
     if (saving.current) return;
     saving.current = true; setPending(true); setFailure(undefined); setBalanceError(false);
     try {
-      const result = await updateRunBalance(card.id, entered);
+      const result = await updateRunBalance(card.id, entered, run.id);
       if (result && "error" in result && result.error.kind === "balance_error") { setBalanceError(true); return; }
+      if (result && "error" in result && result.error.kind === "conflict") {
+        setFailure("This card has a new upload. Your balance was not saved.");
+        setEditing(false); router.refresh(); return;
+      }
       const cents = parseCents(entered);
       if (!result || "error" in result || cents === null) throw new Error("Save failed");
       setBalance(cents); setEditing(false); router.refresh();

@@ -192,16 +192,39 @@ describe.sequential("authenticated run operations", () => {
     if (loaded?.kind !== "run") throw new Error("Expected loaded run");
     await setRowOpen(amexCard.id, loaded.rows[0].id, true);
     const before = await runSnapshot();
-    expect(await updateRunBalance(amexCard.id, "1,820.35")).toEqual({ ok: true });
+    expect(await updateRunBalance(amexCard.id, "1,820.35", loaded.run.id)).toEqual({ ok: true });
     const changed = await runSnapshot();
     expect(changed.rows).toEqual(before.rows);
     expect(changed.runs).toEqual(before.runs.map((item) => item.card_id === amexCard.id ? { ...item, balance_cents: "182035" } : item));
     for (const value of ["", "12.345"]) {
-      expect(await updateRunBalance(amexCard.id, value)).toEqual({ error: { kind: "balance_error" } });
+      expect(await updateRunBalance(amexCard.id, value, loaded.run.id)).toEqual({ error: { kind: "balance_error" } });
       expect(await runSnapshot()).toEqual(changed);
     }
-    expect(await updateRunBalance("missing-card", "10")).toEqual({ error: { kind: "not_found" } });
+    expect(await updateRunBalance("missing-card", "10", loaded.run.id)).toEqual({ error: { kind: "not_found" } });
     expect(await runSnapshot()).toEqual(changed);
+  });
+
+  it("refuses a stale balance snapshot without changing a replacement upload or another card", async () => {
+    await signIn(); const { amexCard, chaseCard } = await seedCards();
+    await loadRun(amexCard.id, upload("amex-platinum", "100"));
+    const original = await getReconcile(amexCard.id);
+    if (original?.kind !== "run") throw new Error("Expected original run");
+    await loadRun(amexCard.id, upload("amex-business", "200"));
+    await loadRun(chaseCard.id, upload("chase", "300"));
+    const replacement = await getReconcile(amexCard.id);
+    const other = await getReconcile(chaseCard.id);
+    if (replacement?.kind !== "run" || other?.kind !== "run") throw new Error("Expected current runs");
+    expect(replacement.run.id).not.toBe(original.run.id);
+    await setRowOpen(amexCard.id, replacement.rows[0].id, true);
+    const before = await runSnapshot();
+    for (const expected of [original.run.id, other.run.id, "unknown-run", undefined as unknown as string]) {
+      expect(await updateRunBalance(amexCard.id, "999", expected)).toEqual({ error: { kind: "conflict" } });
+      expect(await runSnapshot()).toEqual(before);
+    }
+    expect(await updateRunBalance(amexCard.id, "250", replacement.run.id)).toEqual({ ok: true });
+    const changed = await runSnapshot();
+    expect(changed.rows).toEqual(before.rows);
+    expect(changed.runs).toEqual(before.runs.map((item) => item.id === replacement.run.id ? { ...item, balance_cents: "25000" } : item));
   });
 
   it.each(["anonymous", "invalid", "expired", "removed"])("denies reconcile reads and mutations for a %s session", async (mode) => {
@@ -216,7 +239,7 @@ describe.sequential("authenticated run operations", () => {
     const before = await runSnapshot();
     expect(await getReconcile(amexCard.id)).toBeNull();
     expect(await setRowOpen(amexCard.id, loaded.rows[0].id, true)).toBeNull();
-    expect(await updateRunBalance(amexCard.id, "45")).toBeNull();
+    expect(await updateRunBalance(amexCard.id, "45", loaded.run.id)).toBeNull();
     expect(await runSnapshot()).toEqual(before);
   });
 

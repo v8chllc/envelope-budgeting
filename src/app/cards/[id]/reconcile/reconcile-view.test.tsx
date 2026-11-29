@@ -2,7 +2,8 @@
 import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => {} }) }));
+const navigation = vi.hoisted(() => ({ refresh: vi.fn() }));
+vi.mock("next/navigation", () => ({ useRouter: () => navigation }));
 vi.mock("@/server/run-operations", () => ({ setRowOpen: vi.fn(), updateRunBalance: vi.fn() }));
 import { setRowOpen, updateRunBalance } from "@/server/run-operations";
 import { Reconcile } from "./reconcile-view";
@@ -15,6 +16,7 @@ const props = (): ComponentProps<typeof Reconcile> => ({
   rows: Array.from({ length: 23 }, (_, i) => ({ id: `row-${i}`, runId: "example-run", position: i + 1, date: "2026-11-14", description: `Example merchant ${i}`, amountCents: i === 1 ? -250 : 1000, open: false, envelopeId: null })),
 });
 beforeEach(() => {
+  navigation.refresh.mockReset();
   vi.mocked(setRowOpen).mockReset().mockResolvedValue({ ok: true });
   vi.mocked(updateRunBalance).mockReset().mockImplementation(async (_id, value) => value === "unreadable" || value === "" ? { error: { kind: "balance_error" } } : { ok: true });
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
@@ -62,17 +64,38 @@ describe("mounted Reconcile interactions", () => {
     expect(container.querySelector<HTMLInputElement>("#reconcile-balance")!.value).toBe("10.00");
     expect(button("Done")).toBeTruthy();
     await enter("unreadable"); await click(button("Done"));
-    expect(updateRunBalance).toHaveBeenLastCalledWith("example-card", "unreadable");
+    expect(updateRunBalance).toHaveBeenLastCalledWith("example-card", "unreadable", "example-run");
     expect(container.querySelector('[role="alert"]')!.textContent).toBe("Enter the card balance, such as 1,820.35.");
     expect(tile("Difference")).toBe("Difference$0.00"); expect(boxes()[0].checked).toBe(true);
     await enter("1,820.35"); await click(button("Done"));
-    expect(updateRunBalance).toHaveBeenLastCalledWith("example-card", "1,820.35");
+    expect(updateRunBalance).toHaveBeenLastCalledWith("example-card", "1,820.35", "example-run");
     expect(tile("Card balance")).toBe("Card balanceEdit$1,820.35");
     expect(tile("Difference")).toBe("Difference$1,810.35");
     expect(boxes()[0].checked).toBe(true); expect(button("Continue to categorize").disabled).toBe(true);
     await click(button("Edit")); await enter("-12.50"); await click(button("Done"));
     expect(tile("Card balance")).toBe("Card balanceEdit−$12.50");
     expect(tile("Difference")).toBe("Difference−$22.50");
+  });
+
+  it("reports a balance snapshot conflict and refreshes the editor without applying the stale balance", async () => {
+    vi.mocked(updateRunBalance).mockResolvedValueOnce({ error: { kind: "conflict" } });
+    await act(async () => root.render(<Reconcile key="example-run" {...props()} />));
+    await click(button("Edit")); await enter("999.00"); await click(button("Done"));
+    expect(updateRunBalance).toHaveBeenCalledWith("example-card", "999.00", "example-run");
+    expect(container.querySelector('[role="alert"]')!.textContent).toBe("This card has a new upload. Your balance was not saved.");
+    expect(navigation.refresh).toHaveBeenCalledTimes(1);
+    expect(container.querySelector("#reconcile-balance")).toBeNull();
+    expect(tile("Card balance")).toBe("Card balanceEdit$10.00");
+    const replacement = props(); replacement.run.id = "replacement-run"; replacement.run.balanceCents = 2000;
+    replacement.rows.forEach((row) => { row.runId = "replacement-run"; });
+    replacement.rows[0].open = true;
+    await act(async () => root.render(<Reconcile key="replacement-run" {...replacement} />));
+    expect(tile("Card balance")).toBe("Card balanceEdit$20.00");
+    expect(boxes()[0].checked).toBe(true); expect(tile("Difference")).toBe("Difference$10.00");
+    await click(button("Edit"));
+    expect(container.querySelector<HTMLInputElement>("#reconcile-balance")!.value).toBe("20.00");
+    await enter("25.00"); await click(button("Done"));
+    expect(updateRunBalance).toHaveBeenLastCalledWith("example-card", "25.00", "replacement-run");
   });
 
   it("applies refreshed same-run values while retaining editor and row count", async () => {
