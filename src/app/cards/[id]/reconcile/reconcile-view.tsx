@@ -19,17 +19,24 @@ export function Reconcile({ card, run, rows: initialRows }: Props) {
   const [rows, setRows] = useState(initialRows);
   const [shown, setShown] = useState(10);
   const [balance, setBalance] = useState(run.balanceCents);
+  const [pendingTick, setPendingTick] = useState<{ id: string; open: boolean } | null>(null);
+  const [snapshot, setSnapshot] = useState({ rows: initialRows, balance: run.balanceCents });
+  if (snapshot.rows !== initialRows || snapshot.balance !== run.balanceCents) {
+    setSnapshot({ rows: initialRows, balance: run.balanceCents });
+    setRows(pendingTick ? initialRows.map((row) => row.id === pendingTick?.id ? { ...row, open: pendingTick.open } : row) : initialRows); setBalance(run.balanceCents);
+  }
   const [editing, setEditing] = useState(false);
   const [entered, setEntered] = useState(balanceText(balance));
   const [balanceError, setBalanceError] = useState(false);
   const [failure, setFailure] = useState<string>();
   const [pending, setPending] = useState(false);
   const saving = useRef(false);
-  const openTotal = rows.reduce((total, row) => total + (row.open ? row.amountCents : 0), 0);
-  const difference = balance - openTotal;
+  const openTotal = rows.reduce((total, row) => total + (row.open ? BigInt(row.amountCents) : BigInt(0)), BigInt(0));
+  const difference = BigInt(balance) - openTotal;
   async function tick(id: string, open: boolean) {
     if (saving.current) return;
     saving.current = true; setPending(true); setFailure(undefined);
+    setPendingTick({ id, open });
     const before = rows;
     setRows(rows.map((row) => row.id === id ? { ...row, open } : row));
     try {
@@ -37,8 +44,8 @@ export function Reconcile({ card, run, rows: initialRows }: Props) {
       if (!result || "error" in result) { router.refresh(); throw new Error("Save failed"); }
       router.refresh();
     } catch {
-      setRows(before); setFailure("Unable to save this row. Please try again.");
-    } finally { saving.current = false; setPending(false); }
+      setRows((current) => current.map((row) => row.id === id ? { ...row, open: before.find((item) => item.id === id)?.open ?? row.open } : row)); setFailure("Unable to save this row. Please try again.");
+    } finally { setPendingTick(null); saving.current = false; setPending(false); }
   }
   async function saveBalance() {
     if (saving.current) return;
@@ -62,11 +69,11 @@ export function Reconcile({ card, run, rows: initialRows }: Props) {
         {editing ? <><label htmlFor="reconcile-balance" className="sr-only">Card balance</label><input id="reconcile-balance" type="text" inputMode="decimal" value={entered} onChange={(event) => { setEntered(event.currentTarget.value); setBalanceError(false); }} disabled={pending} aria-invalid={balanceError || undefined} aria-describedby={balanceError ? "balance-error" : undefined} className={fieldStyle} />{balanceError && <p id="balance-error" role="alert" className="mt-2 text-sm text-red-700">Enter the card balance, such as 1,820.35.</p>}</> : <p className="text-2xl font-semibold tabular-nums">{money(balance)}</p>}
       </section>
       <section aria-label="Open total" className="rounded-xl border border-slate-200 bg-white p-5"><h2 className="mb-3 text-sm font-medium text-slate-600">Open total</h2><p className="text-2xl font-semibold tabular-nums">{money(openTotal)}</p></section>
-      <section aria-label="Difference" className={`rounded-xl border p-5 ${difference !== 0 ? "border-indigo-200 bg-indigo-50" : "border-slate-200 bg-white"}`}><h2 className="mb-3 text-sm font-medium text-slate-600">Difference</h2><p aria-live="polite" className="text-2xl font-semibold tabular-nums">{money(difference)}</p></section>
+      <section aria-label="Difference" className={`rounded-xl border p-5 ${difference !== BigInt(0) ? "border-indigo-200 bg-indigo-50" : "border-slate-200 bg-white"}`}><h2 className="mb-3 text-sm font-medium text-slate-600">Difference</h2><p aria-live="polite" className="text-2xl font-semibold tabular-nums">{money(difference)}</p></section>
     </div>
     {failure && <p role="alert" className={`${alertStyle} mb-5`}>{failure}</p>}
     <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white"><table className="w-full text-left text-sm"><thead className="bg-slate-50 text-slate-500"><tr>{["Open", "Date", "Description", "Debit", "Credit"].map((heading) => <th key={heading} scope="col" className="px-5 py-3 font-medium">{heading}</th>)}</tr></thead><tbody>{rows.slice(0, shown).map((row) => <tr key={row.id} className="border-t border-slate-100"><td className="px-5 py-4"><label className="inline-flex items-center gap-2 whitespace-nowrap text-slate-600"><input type="checkbox" checked={row.open} disabled={pending} onChange={(event) => { void tick(row.id, event.currentTarget.checked); }} className="accent-indigo-600" />{row.open ? "Open" : "Not open"}</label></td><td className="whitespace-nowrap px-5 py-4 text-slate-600">{transactionDate(row.date)}</td><td className="px-5 py-4">{row.description}</td><td className="whitespace-nowrap px-5 py-4 tabular-nums">{row.amountCents >= 0 ? money(row.amountCents) : ""}</td><td className="whitespace-nowrap px-5 py-4 tabular-nums">{row.amountCents < 0 ? money(row.amountCents) : ""}</td></tr>)}</tbody></table></div>
     <div className="mt-5 flex flex-wrap items-center justify-between gap-4"><p className="text-sm text-slate-500">Showing {Math.min(shown, rows.length)} of {rows.length} rows</p>{shown < rows.length && <button type="button" className={secondaryButton} onClick={() => setShown(shown + 10)}>Load more</button>}</div>
-    <div className="mt-8 flex justify-end">{difference === 0 && !pending ? <Link href="/" className={primaryButton}>Continue to categorize</Link> : <button type="button" disabled className={primaryButton}>Continue to categorize</button>}</div>
+    <div className="mt-8 flex justify-end">{difference === BigInt(0) && !pending ? <Link href="/" className={primaryButton}>Continue to categorize</Link> : <button type="button" disabled className={primaryButton}>Continue to categorize</button>}</div>
   </main>;
 }

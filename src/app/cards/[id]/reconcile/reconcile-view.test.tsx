@@ -75,6 +75,27 @@ describe("mounted Reconcile interactions", () => {
     expect(tile("Difference")).toBe("Difference−$22.50");
   });
 
+  it("applies refreshed same-run values while retaining editor and row count", async () => {
+    const initial = props();
+    await act(async () => root.render(<Reconcile {...initial} />));
+    await click(button("Load more")); await click(button("Edit")); await enter("12.34");
+    const refreshed = props(); refreshed.run.balanceCents = 2000; refreshed.rows[0].open = true;
+    await act(async () => root.render(<Reconcile {...refreshed} />));
+    expect(boxes()).toHaveLength(20); expect(boxes()[0].checked).toBe(true);
+    expect(container.querySelector<HTMLInputElement>("#reconcile-balance")!.value).toBe("12.34");
+    expect(tile("Difference")).toBe("Difference$10.00");
+    expect(button("Continue to categorize").disabled).toBe(true);
+  });
+
+  it("computes large cancelling amounts exactly", async () => {
+    const data = props(); data.run.balanceCents = 1;
+    [9007199254740991, 2, -9007199254740991].forEach((amount, i) => { data.rows[i].amountCents = amount; data.rows[i].open = true; });
+    await act(async () => root.render(<Reconcile {...data} />));
+    expect(tile("Open total")).toBe("Open total$0.02");
+    expect(tile("Difference")).toBe("Difference−$0.01");
+    expect(button("Continue to categorize").disabled).toBe(true);
+  });
+
   it("shows optimistic totals while saving, prevents overlapping writes and restores rejected ticks", async () => {
     let finish!: (value: Awaited<ReturnType<typeof setRowOpen>>) => void;
     vi.mocked(setRowOpen).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
