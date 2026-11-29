@@ -129,7 +129,7 @@ export async function updateRunBalance(cardId: string, value: string, expectedRu
 }
 
 /** Category data and open rows share a snapshot with the current run. */
-async function getCategoryRun(cardId: string) {
+async function getCategoryRun(cardId: string, picker = false) {
   if (!await getSettingsSession()) return null;
   if (typeof cardId !== "string") return { kind: "not_found" } as const;
   return getDatabase().transaction(async (tx) => {
@@ -146,16 +146,20 @@ async function getCategoryRun(cardId: string) {
       const category = byId.get(item.id)!;
       return { id: category.id, path: envelopePath(category, folders), group: category.folderId === null ? null : folderPath(category.folderId, folders).join(" › ") };
     });
+    if (picker) {
+      const folderOrder = new Map(budgetTree(folders, []).map((item, index) => [item.id, index]));
+      const order = (id: string) => {
+        const folderId = byId.get(id)!.folderId;
+        return folderId === null ? -1 : folderOrder.get(folderId)!;
+      };
+      categories.sort((a, b) => order(a.id) - order(b.id));
+    }
     return { kind: "run", card: selectedCard, run: { ...latest, ...runState(latest, rows) }, rows, categories } as const;
   });
 }
 
 export async function getCategorize(cardId: string) {
-  const snapshot = await getCategoryRun(cardId);
-  if (snapshot?.kind !== "run") return snapshot;
-  // The picker places ungrouped categories first; grouped options retain tree order.
-  const categories = [...snapshot.categories.filter((item) => item.group === null), ...snapshot.categories.filter((item) => item.group !== null)];
-  return { ...snapshot, categories };
+  return getCategoryRun(cardId, true);
 }
 
 export async function getSplit(cardId: string) {

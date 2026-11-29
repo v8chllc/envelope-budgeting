@@ -294,9 +294,9 @@ describe.sequential("authenticated run operations", () => {
 
   it("reads ordered open rows and category paths, with exact nonzero split sums in tree order", async () => {
     await signIn(); const { amexCard } = await seedCards();
-    await database.insert(schema.folder).values({ id: "food", name: "Food" });
+    await database.insert(schema.folder).values([{ id: "food", name: "Food" }, { id: "archive", name: "Archive", parentFolderId: "food" }]);
     await database.insert(schema.envelope).values([
-      { id: "root", name: "Allowance" }, { id: "negative", name: "Dining", folderId: "food" }, { id: "zero", name: "Zero", folderId: "food" },
+      { id: "root", name: "Allowance" }, { id: "negative", name: "Dining", folderId: "food" }, { id: "zero", name: "Zero", folderId: "food" }, { id: "archived", name: "Other", folderId: "archive" },
     ]);
     const form = new FormData(); form.set("balance", "58.67");
     form.set("file", new File(["Date,Description,Amount\n11/01/2026,Example allowance,84.12\n11/03/2026,Example refund,-25.45\n11/02/2026,Example debit,10.00\n11/02/2026,Example credit,-10.00\n11/04/2026,Example excluded,999.00"], "synthetic.csv"));
@@ -316,6 +316,7 @@ describe.sequential("authenticated run operations", () => {
       { id: "root", path: "Allowance", group: null },
       { id: "negative", path: "Food › Dining", group: "Food" },
       { id: "zero", path: "Food › Zero", group: "Food" },
+      { id: "archived", path: "Food › Archive › Other", group: "Food › Archive" },
     ]);
     const split = await getSplit(amexCard.id);
     if (split?.kind !== "run") throw new Error("Expected split snapshot");
