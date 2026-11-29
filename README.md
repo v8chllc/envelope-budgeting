@@ -3,8 +3,8 @@
 A personal envelope-budgeting web app.
 
 The app provides magic-link sign-in, a server session gate, Settings for a
-folder/category tree and cards, issuer-export Upload, and a Cards home showing
-each card's latest run.
+folder/category tree and cards, issuer-export Upload, a Cards home showing each
+card's latest run, and Reconcile with saved ticks and an editable balance.
 Categories are envelopes; cards store a name and an Amex or Chase issuer format.
 The code is public; the data is not. Fixtures and examples use made-up values.
 
@@ -185,21 +185,55 @@ real exports, account data or production services for inspection.
    state, add `02/30/2026,Example merchant,12.00` as its first data row.
 6. Choose the Amex Platinum fixture again, leave the balance blank, and choose
    **Load 6 rows** to see the balance error under its field. Enter `1820.35`
-   and load. The app returns to `/`: its balance is `$1,820.35`, open total is
-   `$0.00`, difference is `$1,820.35` and step is **Reconcile**. The upload date
-   uses America/Chicago; rows remain unticked.
+   and load. The app opens `/cards/<card id>/reconcile`: its balance is
+   `$1,820.35`, open total is `$0.00` and difference is `$1,820.35`. The upload
+   date uses America/Chicago; rows remain unticked.
 7. Upload `tests/fixtures/amex-business.csv` to the same card with a different
    balance. It replaces that card's latest run without retaining history.
    On the Chase upload page, use `tests/fixtures/chase.csv` and balance `-12.50`
    to inspect the negative balance/difference and reversed issuer signs.
 8. Compare `/` and the Upload states with Figma frames **1 Cards**, **1a Cards:
    no cards yet**, **2 Upload**, **2a Upload: no file yet**, **2b Upload: columns
-   don’t match** and **2c Upload: empty file**. F4 offers **Upload export** on
-   every card; Reconcile, Categorize and Split screens/actions are not present.
+   don’t match** and **2c Upload: empty file**. Cards at Reconcile or Categorize
+   offer **Continue** to Reconcile; Upload, Split ready and Done keep
+   **Upload export**.
 
 Rendering tests check exact Upload copy and preview states. Server-path
 integration tests cover Cards figures, session gates and the actual load action.
 Visual acceptance remains sponsor judgement before merge.
+
+## Inspect Reconcile
+
+Use the same local synthetic sign-in and upload procedure above. Loading a
+fixture opens `/cards/<card id>/reconcile`; **Continue** on the Cards home also
+returns to that card's Reconcile page.
+
+1. Check the top bar, **✓ Upload → 2. Reconcile → 3. Categorize → 4. Split**
+   stepper, card heading and subtitle. The table shows dates most recent first,
+   with file order within each date. Debits and credits keep the Upload formats.
+2. Tick one row. Its label becomes **Open**, and **Open total** and **Difference**
+   update immediately. Untick it to reverse both. Tick it again, reload, and
+   confirm the saved tick and figures remain.
+3. Choose the balance **Edit** toggle. Check the current value without commas
+   and the **Done** toggle. Enter an unreadable value and choose Done to see
+   **Enter the card balance, such as 1,820.35.** The saved balance and ticks stay
+   unchanged. Try `1,820.35`, `1820.35` and `-12.50` to inspect valid saves.
+4. Keep only one row ticked, then Edit the balance to that row's signed amount.
+   Difference becomes `$0.00` and **Continue to categorize** becomes a link to
+   `/`. A nonzero difference disables it. Categorize and Split are not yet
+   implemented. The Cards home reflects the saved figures and computed step.
+5. For paging, upload a synthetic Amex CSV with headers `Date,Description,Amount`
+   and 23 made-up transaction rows across several dates, including two on the
+   same date. Confirm **Showing 10 of 23 rows**, tick an early row, then choose
+   **Load more** twice. The count becomes 20, then 23; the earlier tick stays,
+   and Load more disappears when all rows are visible.
+6. Compare the initial screen and balance-editing state with Figma frames
+   **3 Reconcile** and **Card balance tile (editing)**. The sponsor judges visual
+   acceptance before merge, including the temporary return to Cards.
+
+Server-path integration tests exercise the route with a real synthetic session
+and a 23-row run loaded through the server operation. Mounted rendering tests
+exercise the actual screen's ticks, paging, balance forms and Continue state.
 
 ## Governing documents
 

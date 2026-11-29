@@ -52,8 +52,29 @@ Only open rows contribute to the open total. Difference is the entered balance
 minus that total. A card with no run is at Upload. Otherwise the step is
 Reconcile while difference is nonzero, then Categorize while any open row lacks
 an envelope, then Split ready, or Done once `done_at` is set. Cards figures are
-read from one consistent database snapshot. F4 provides Upload export for every
-card; later screens and their actions are not implemented.
+read from one consistent database snapshot. Cards at Reconcile or Categorize
+offer Continue to Reconcile; cards at Upload, Split ready or Done offer Upload
+export. Categorize and Split screens are not implemented.
+
+## Reconcile
+
+Loading an export opens `/cards/<card id>/reconcile`. Rows show most recent first:
+calendar date descending, then file-order position ascending within a day. The
+screen initially shows 10 rows; Load more reveals the next 10 without changing
+ticks. The open total includes every open row, including rows not yet shown.
+
+Each tick or untick is saved as made. The screen updates its open total and
+difference immediately, and reloading restores the saved ticks. The app proposes
+no open set; payments and credits are ordinary rows. Edit changes the card balance,
+and Done saves it using the same decimal forms as Upload, without changing ticks.
+Invalid balances save nothing. Failed saves show an error; a failed tick returns
+to its saved value.
+
+Continue to categorize is enabled only when the difference is zero. It currently
+returns to the Cards home; Categorize is not implemented. A card without a run
+opens Upload, and an unknown card returns 404. All reads and writes check the
+server session and allowlist; writes resolve the current run from the card id
+and share the Upload and Settings transaction lock.
 
 ## Issuer exports
 

@@ -9,5 +9,7 @@ export async function submitUpload(cardId: string, formData: FormData) {
   if (!result) redirect("/sign-in");
   if ("error" in result) return result.error;
   revalidatePath("/");
-  redirect("/");
+  const reconcilePath = `/cards/${encodeURIComponent(cardId)}/reconcile`;
+  revalidatePath(reconcilePath);
+  redirect(reconcilePath);
 }
