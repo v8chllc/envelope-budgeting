@@ -11,7 +11,7 @@ import { parseCents, type TransformResult } from "../lib/transformers/shared";
 import { getDatabase } from "./database";
 import { getSettingsSession } from "./session";
 
-export type LoadError = Exclude<TransformResult, { kind: "rows" }> | { kind: "balance_error" };
+export type LoadError = Exclude<TransformResult, { kind: "rows" }> | { kind: "balance_error" } | { kind: "missing_card" };
 export type LoadResult = { ok: true } | { error: LoadError } | null;
 export type RunStep = "Reconcile" | "Categorize" | "Split ready" | "Done";
 
@@ -31,7 +31,7 @@ export async function loadRun(cardId: string, formData: FormData): Promise<LoadR
       // observe one another's committed state before resolving the card.
       await tx.execute(sql`select pg_advisory_xact_lock(169883, 2)`);
       const [selectedCard] = await tx.select().from(card).where(eq(card.id, cardId));
-      if (!selectedCard) return null;
+      if (!selectedCard) return { error: { kind: "missing_card" } };
       const converted = selectedCard.format === "amex" ? amex(csv) : chase(csv);
       if (converted.kind !== "rows") return { error: converted };
       await tx.delete(run).where(eq(run.cardId, cardId));

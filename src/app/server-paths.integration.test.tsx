@@ -141,6 +141,8 @@ describe.sequential("Cards and Upload server paths", () => {
     expect(revalidatePath).toHaveBeenCalledWith("/");
     expect(await database.select().from(schema.run)).toMatchObject([{ cardId: "amex", balanceCents: 182035 }]);
     expect(await database.select().from(schema.runRow)).toHaveLength(6);
+    await database.delete(schema.card);
+    expect(await submitUpload("amex", form)).toEqual({ kind: "missing_card" });
   });
 
   it("renders each card's figures, pinned dates and money, step and Upload export link", async () => {
@@ -159,11 +161,11 @@ describe.sequential("Cards and Upload server paths", () => {
     const rows = [...html.matchAll(/<tr class="border-t[^>]*>(.*?)<\/tr>/g)].map((match) => match[1]);
     const text = (value: string) => value.replace(/<[^>]*>/g, "");
     expect(rows.map((row) => text(row.match(/<th[^>]*>(.*?)<\/th>/)![1]))).toEqual(["A Upload", "B Reconcile", "C Categorize", "D Split", "E Done"]);
-    expect(rows[0].match(/—/g)).toHaveLength(4);
-    expect(text(rows[0])).toContain("Upload");
-    for (const value of ["Nov 14", "$1,240.18", "$1,265.63", "−$25.45", "Reconcile"]) expect(text(rows[1])).toContain(value);
+    const cells = (row: string) => [...row.matchAll(/<td[^>]*>(.*?)<\/td>/g)].map((match) => text(match[1]));
+    expect(cells(rows[0]).slice(0, 5)).toEqual(["—", "—", "—", "—", "Upload"]);
+    expect(cells(rows[1]).slice(0, 5)).toEqual(["Nov 14", "$1,240.18", "$1,265.63", "−$25.45", "Reconcile"]);
     for (const [index, step] of [[2, "Categorize"], [3, "Split ready"], [4, "Done"]] as const) {
-      for (const value of ["Nov 14", "$10.00", "$0.00", step]) expect(text(rows[index])).toContain(value);
+      expect(cells(rows[index]).slice(0, 5)).toEqual(["Nov 14", "$10.00", "$10.00", "$0.00", step]);
     }
     for (const [index, id] of ["upload", "reconcile", "categorize", "split", "done"].entries()) expect(rows[index]).toMatch(new RegExp(`href="/cards/${id}/upload"[^>]*>Upload export</a>`));
     expect(html).not.toContain("Signed in as");

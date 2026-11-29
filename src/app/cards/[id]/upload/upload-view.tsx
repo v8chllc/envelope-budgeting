@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { isRedirectError } from "next/dist/client/components/redirect-error";
+import { fileTooLarge } from "@/lib/upload-limit";
 import { amex } from "@/lib/transformers/amex";
 import { chase } from "@/lib/transformers/chase";
 import type { TransformResult } from "@/lib/transformers/shared";
@@ -26,9 +28,11 @@ export function UploadView({ card, cards, filename, preview, error, failure, pen
   } else if (problem?.kind === "no_rows") {
     zone = "No transaction rows · Drop another file to replace";
     message = "This file has no transaction rows, so nothing was loaded. Download the export again from the issuer’s site.";
+  } else if (problem?.kind === "missing_card") {
+    message = "This card is no longer available, so nothing was loaded.";
   } else if (problem?.kind === "bad_row") {
     zone = `Row ${problem.row} can't be read · Drop another file to replace`;
-    message = `Row ${problem.row} has a date or amount the ${format} format can't read, so nothing was loaded.`;
+    message = `Row ${problem.row} has a date, description or amount the ${format} format can't read, so nothing was loaded.`;
   }
   return <main className="mx-auto max-w-4xl px-6 py-10">
     <p className="mb-8 text-sm text-slate-500"><span className="font-medium text-indigo-700">1. Upload</span> → 2. Reconcile → 3. Categorize → 4. Split</p>
@@ -37,7 +41,7 @@ export function UploadView({ card, cards, filename, preview, error, failure, pen
     <form action={onSubmit} className="rounded-xl border border-slate-200 bg-white p-6">
       <div className="mb-6 grid gap-5 sm:grid-cols-2">
         <label htmlFor="upload-card" className="text-sm font-medium text-slate-700">Card<select id="upload-card" value={card.id} onChange={(event) => onCard?.(event.currentTarget.value)} disabled={pending} className={fieldStyle}>{cards.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-        <div><label htmlFor="upload-balance" className="text-sm font-medium text-slate-700">Current card balance<input id="upload-balance" name="balance" type="text" inputMode="decimal" placeholder="1,820.35" onChange={onBalance} disabled={pending} aria-invalid={error?.kind === "balance_error" || undefined} aria-describedby={error?.kind === "balance_error" ? "balance-error" : undefined} className={fieldStyle} /></label>
+        <div><label htmlFor="upload-balance" className="text-sm font-medium text-slate-700">Current card balance<input id="upload-balance" name="balance" type="text" maxLength={32} inputMode="decimal" placeholder="1,820.35" onChange={onBalance} disabled={pending} aria-invalid={error?.kind === "balance_error" || undefined} aria-describedby={error?.kind === "balance_error" ? "balance-error" : undefined} className={fieldStyle} /></label>
           {error?.kind === "balance_error" && <p id="balance-error" role="alert" className="mt-2 text-sm text-red-700">Enter the card balance, such as 1,820.35.</p>}
         </div>
       </div>
@@ -66,6 +70,7 @@ export function Upload({ card, cards }: { card: Card; cards: Card[] }) {
     const current = ++selection.current;
     setFile(file); setPreview(undefined); setError(undefined); setFailure(undefined); setPending(true);
     try {
+      if (fileTooLarge(file.size)) { setFailure("This file is too large. Choose an export smaller than 512 KiB."); return; }
       const csv = await file.text();
       if (selection.current === current) setPreview(card.format === "amex" ? amex(csv) : chase(csv));
     } catch { if (selection.current === current) setFailure("This file can't be read. Choose its export again."); }
@@ -73,9 +78,12 @@ export function Upload({ card, cards }: { card: Card; cards: Card[] }) {
   }
   async function submit(data: FormData) {
     if (!file || pending || preview?.kind !== "rows") return;
-    data.set("file", file);
+    data.set("file", file, "export.csv");
+    const balance = data.get("balance");
+    if (typeof balance !== "string" || balance.length > 32) { setError({ kind: "balance_error" }); return; }
     setError(undefined); setFailure(undefined); setPending(true);
     try { setError(await submitUpload(card.id, data)); }
+    catch (cause) { if (isRedirectError(cause)) throw cause; setFailure("Unable to load this export. Please try again."); }
     finally { setPending(false); }
   }
   return <UploadView card={card} cards={cards} filename={file?.name} preview={preview} error={error} failure={failure} pending={pending} onFile={(file) => { void choose(file); }} onBalance={() => setError(undefined)} onCard={(id) => router.push(`/cards/${encodeURIComponent(id)}/upload`)} onSubmit={submit} />;

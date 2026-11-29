@@ -1,5 +1,7 @@
 export function money(cents: number): string {
-  return `${cents < 0 ? "−" : ""}${new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(Math.abs(cents) / 100)}`;
+  const absolute = Math.abs(cents);
+  const dollars = Math.floor(absolute / 100);
+  return `${cents < 0 ? "−" : ""}$${new Intl.NumberFormat("en-US").format(dollars)}.${String(absolute % 100).padStart(2, "0")}`;
 }
 
 export function transactionDate(date: string): string {
