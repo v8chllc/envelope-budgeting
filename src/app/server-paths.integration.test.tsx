@@ -225,7 +225,7 @@ describe.sequential("Reconcile server paths", () => {
     expect(rows[0]).toContain("Nov 16"); expect(rows[0]).toContain("Example merchant 1");
     expect(rows[1]).toContain("Example merchant 3");
     expect(rows[1]).toMatch(/<td[^>]*><\/td><td[^>]*>−\$25.45<\/td>/);
-    expect(await updateRunBalance("amex", "10.00")).toEqual({ ok: true });
+    expect(await updateRunBalance("amex", "10.00", loaded.id)).toEqual({ ok: true });
     const reloaded = renderToStaticMarkup(await page("amex"));
     expect(reloaded).toContain("$35.45"); expect(reloaded).toContain('checked=""');
   });
