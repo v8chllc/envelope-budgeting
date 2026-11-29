@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { money, transactionDate } from "@/lib/run-format";
+import { caseFold } from "@/lib/case-fold";
 import { setRowEnvelope, type getCategorize } from "@/server/run-operations";
 import { alertStyle, fieldStyle, primaryButton, secondaryButton } from "../../../settings/form-styles";
 
@@ -21,10 +22,8 @@ export function Categorize({ card, rows: initialRows, categories }: Props) {
   const [failure, setFailure] = useState<string>();
   const saving = useRef(false);
   const count = rows.filter((row) => row.envelopeId !== null).length;
-  // Unicode case folding keeps context-sensitive case forms equivalent; escape
-  // the query so punctuation still means a literal substring.
-  const query = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu");
-  const filtered = categories.filter((category) => query.test(category.path));
+  const query = caseFold(search);
+  const filtered = categories.filter((category) => caseFold(category.path).includes(query));
   const groups = [...new Map(filtered.map((category) => [category.folderId, category.group]))];
   async function choose(rowId: string, envelopeId: string) {
     if (saving.current) return;

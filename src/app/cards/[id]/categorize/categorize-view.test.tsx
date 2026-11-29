@@ -115,6 +115,20 @@ describe("mounted Categorize interactions", () => {
     expect(container.textContent).toContain("No categories found.");
   });
 
+  it("keeps a picker usable after pasting a long literal search query", async () => {
+    await act(async () => root.render(<Categorize {...props()} />));
+    await click(picker("Example refund"));
+    await search("A".repeat(40_000));
+    expect(container.textContent).toContain("No categories found.");
+    expect(container.querySelector('input[type="search"]')).toBeTruthy();
+    await search("groceries");
+    expect(button("Food › Groceries")).toBeTruthy();
+    await click(button("Food › Groceries"));
+    expect(picker("Example refund").textContent).toBe("Food › Groceries");
+    expect(container.textContent).toContain("2 of 2 open rows categorized");
+    expect(container.querySelector('a[href="/cards/example-card/split"]')).toBeTruthy();
+  });
+
   it("keeps the saved assignment and count while pending or rejected and prevents overlapping writes", async () => {
     let finish!: (value: Awaited<ReturnType<typeof setRowEnvelope>>) => void;
     vi.mocked(setRowEnvelope).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
