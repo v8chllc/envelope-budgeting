@@ -3,8 +3,7 @@ export type TransformResult =
   | { kind: "rows"; rows: TransactionRow[] }
   | { kind: "columns_mismatch" }
   | { kind: "no_rows" }
-  | { kind: "bad_row"; row: number }
-  | { kind: "bad_description"; row: number };
+  | { kind: "bad_row"; row: number; reason?: "description" };
 
 /** Whole decimal cents; the same grammar is used for issuer amounts and balances. */
 export function parseCents(value: string): number | null {
@@ -66,7 +65,7 @@ export function transform(csv: string, dateHeader: string, sign: 1 | -1): Transf
     const amount = parseCents(record[columns[2]] ?? "");
     const description = (record[columns[1]] ?? "").trim();
     if (!date || amount === null) return { kind: "bad_row", row: index };
-    if (description.includes("\0")) return { kind: "bad_description", row: index };
+    if (description.includes("\0")) return { kind: "bad_row", row: index, reason: "description" };
     rows.push({ date, description, amountCents: amount === 0 ? 0 : sign * amount, position: index });
   }
   return rows.length ? { kind: "rows", rows } : { kind: "no_rows" };

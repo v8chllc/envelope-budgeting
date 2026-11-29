@@ -49,7 +49,7 @@ describe("issuer transformers", () => {
       expect(convert(`${dateHeader},Description,Amount\n11/14/2026,Example,1.00\n02/30/2026,Example,2.00`)).toEqual({ kind: "bad_row", row: 2 });
     });
     it("rejects NUL descriptions with the data-row number", () => {
-      expect(convert(`${dateHeader},Description,Amount\n11/14/2026,Example,1.00\n11/15/2026,bad\0description,2.00`)).toEqual({ kind: "bad_description", row: 2 });
+      expect(convert(`${dateHeader},Description,Amount\n11/14/2026,Example,1.00\n11/15/2026,bad\0description,2.00`)).toEqual({ kind: "bad_row", row: 2, reason: "description" });
     });
     it("identifies the data-row number of an unreadable amount", () => {
       expect(convert(`${dateHeader},Description,Amount\n11/14/2026,Example,1.00\n11/15/2026,Example,12.345`)).toEqual({ kind: "bad_row", row: 2 });

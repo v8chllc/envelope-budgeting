@@ -57,7 +57,7 @@ describe("Upload rendering and input controls", () => {
     const cases: [LoadError, string, string][] = [
       [{ kind: "columns_mismatch" }, `Columns don’t match the ${format} format · Drop another file to replace`, `This file’s columns don’t match the ${format} format, so nothing was loaded. Check that you picked the right card, then drop its export again.`],
       [{ kind: "no_rows" }, "No transaction rows · Drop another file to replace", "This file has no transaction rows, so nothing was loaded. Download the export again from the issuer’s site."],
-      [{ kind: "bad_description", row: 2 }, "Row 2 can't be read · Drop another file to replace", "Row 2 has a description that can't be read, so nothing was loaded."],
+      [{ kind: "bad_row", row: 2, reason: "description" }, "Row 2 can't be read · Drop another file to replace", "Row 2 has a description that can't be read, so nothing was loaded."],
       [{ kind: "bad_row", row: 2 }, "Row 2 can't be read · Drop another file to replace", `Row 2 has a date or amount the ${format} format can't read, so nothing was loaded.`],
     ];
     for (const [error, zone, message] of cases) {
