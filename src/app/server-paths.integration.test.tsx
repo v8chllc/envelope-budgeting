@@ -20,8 +20,9 @@ vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 import HomePage from "./page";
 import SignInPage from "./sign-in/page";
 import { signOut } from "./sign-out";
+import CategorizePage from "./cards/[id]/categorize/page";
 import ReconcilePage from "./cards/[id]/reconcile/page";
-import { loadRun, setRowOpen, updateRunBalance } from "../server/run-operations";
+import { loadRun, setRowEnvelope, setRowOpen, updateRunBalance } from "../server/run-operations";
 import UploadPage from "./cards/[id]/upload/page";
 import { submitUpload } from "./cards/[id]/upload/actions";
 import { revalidatePath } from "next/cache";
@@ -228,5 +229,53 @@ describe.sequential("Reconcile server paths", () => {
     expect(await updateRunBalance("amex", "10.00", loaded.id)).toEqual({ ok: true });
     const reloaded = renderToStaticMarkup(await page("amex"));
     expect(reloaded).toContain("$35.45"); expect(reloaded).toContain('checked=""');
+  });
+});
+
+
+describe.sequential("Categorize server paths", () => {
+  const page = (id: string) => CategorizePage({ params: Promise.resolve({ id }) });
+  it.each(["anonymous", "invalid", "expired", "removed"])("gates Categorize on the server for a %s session", async (mode) => {
+    if (mode === "expired" || mode === "removed") await signIn();
+    if (mode === "invalid") state.headers = new Headers({ cookie: "better-auth.session_token=invalid" });
+    if (mode === "expired") await pool.query('update "session" set expires_at = now() - interval \'1 day\'');
+    if (mode === "removed") state.config = parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "" });
+    await expect(page("missing")).rejects.toThrow(/^REDIRECT \/sign-in$/);
+  });
+  it("returns 404 for an unknown Categorize card and redirects a card without a run to Upload", async () => {
+    await signIn();
+    await expect(page("missing")).rejects.toThrow(/^NOT_FOUND$/);
+    await database.insert(schema.card).values({ id: "amex", name: "Example Amex", format: "amex" });
+    await expect(page("amex")).rejects.toThrow(/^REDIRECT \/cards\/amex\/upload$/);
+  });
+  it("redirects unreconciled runs and renders only ordered open rows with the saved category count", async () => {
+    await signIn();
+    await database.insert(schema.card).values({ id: "amex", name: "Example Amex", format: "amex" });
+    await database.insert(schema.envelope).values({ id: "category", name: "Example category" });
+    const form = new FormData(); form.set("balance", "10");
+    form.set("file", new File(["Date,Description,Amount\n11/14/2026,Example earlier,10.00\n11/15/2026,Example later first,-2.50\n11/15/2026,Example later second,3.00\n11/16/2026,Example closed,500.00"], "synthetic.csv"));
+    expect(await loadRun("amex", form)).toEqual({ ok: true });
+    await expect(page("amex")).rejects.toThrow(/^REDIRECT \/cards\/amex\/reconcile$/);
+    const [loaded] = await database.select().from(schema.run);
+    const saved = await database.select().from(schema.runRow);
+    for (const row of saved.filter((item) => item.position < 4)) expect(await setRowOpen("amex", row.id, true)).toEqual({ ok: true });
+    expect(await updateRunBalance("amex", "10.50", loaded.id)).toEqual({ ok: true });
+    expect(await setRowEnvelope("amex", saved.find((row) => row.position === 1)!.id, "category")).toEqual({ ok: true });
+    const html = renderToStaticMarkup(await page("amex"));
+    expect(html).toContain("Example Amex: categorize");
+    expect(html).toContain("1 of 3 open rows categorized");
+    expect(html).toContain('aria-label="Main navigation"'); expect(html).toContain("Sign out");
+    expect(html).toContain("✓ Upload → ✓ Reconcile → "); expect(html).toContain("3. Categorize");
+    const rows = [...html.matchAll(/<tr class="border-t[^>]*>(.*?)<\/tr>/g)].map((match) => match[1]);
+    expect(rows).toHaveLength(3);
+    for (const [index, description] of ["Example later first", "Example later second", "Example earlier"].entries()) expect(rows[index]).toContain(description);
+    expect(rows[0]).toContain("Nov 15"); expect(rows[0]).toContain("−$2.50");
+    expect(rows[1]).toContain("$3.00"); expect(rows[2]).toContain("Example category");
+    expect(html).not.toContain("Example closed");
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Continue to split<\/button>/);
+    for (const row of saved.filter((item) => item.position > 1 && item.position < 4)) await setRowEnvelope("amex", row.id, "category");
+    const complete = renderToStaticMarkup(await page("amex"));
+    expect(complete).toContain("3 of 3 open rows categorized");
+    expect(complete).toMatch(/href="\/cards\/amex\/split"[^>]*>Continue to split<\/a>/);
   });
 });
