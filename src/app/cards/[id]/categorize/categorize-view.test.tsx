@@ -17,10 +17,10 @@ const props = (): ComponentProps<typeof Categorize> => ({
     { id: "row-b", runId: "example-run", position: 2, date: "2026-11-13", description: "Example refund", amountCents: -2545, open: true, envelopeId: null },
   ],
   categories: [
-    { id: "root", path: "Allowance", group: null },
-    { id: "dining", path: "Food › Dining", group: "Food" },
-    { id: "groceries", path: "Food › Groceries", group: "Food" },
-    { id: "archive", path: "Food › Archive › Other", group: "Food › Archive" },
+    { id: "root", path: "Allowance", folderId: null, group: null },
+    { id: "dining", path: "Food › Dining", folderId: "food", group: "Food" },
+    { id: "groceries", path: "Food › Groceries", folderId: "food", group: "Food" },
+    { id: "archive", path: "Food › Archive › Other", folderId: "archive", group: "Food › Archive" },
   ],
 });
 beforeEach(() => {
@@ -63,6 +63,56 @@ describe("mounted Categorize interactions", () => {
     expect(container.querySelector('input[type="search"]')).toBeNull();
     expect(container.querySelector('a[href="/cards/example-card/split"]')!.textContent).toBe("Continue to split");
     expect(navigation.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps folders with identical display paths separate and preserves their option order", async () => {
+    const data: ComponentProps<typeof Categorize> = { ...props(), categories: [
+      { id: "root", path: "Allowance", folderId: null, group: null },
+      { id: "nested", path: "Food › Fruit › Apples", folderId: "nested-fruit", group: "Food › Fruit" },
+      { id: "between", path: "Food › Vegetables › Carrots", folderId: "vegetables", group: "Food › Vegetables" },
+      { id: "flat", path: "Food › Fruit › Pears", folderId: "flat-fruit", group: "Food › Fruit" },
+    ] };
+    await act(async () => root.render(<Categorize {...data} />));
+    await click(picker("Example refund"));
+    const groups = [...container.querySelectorAll("section")];
+    expect(groups.map((group) => group.getAttribute("aria-label"))).toEqual(["Top-level categories", "Food › Fruit", "Food › Vegetables", "Food › Fruit"]);
+    expect(groups.map((group) => [...group.querySelectorAll("button")].map((item) => item.textContent))).toEqual([
+      ["Allowance"], ["Food › Fruit › Apples"], ["Food › Vegetables › Carrots"], ["Food › Fruit › Pears"],
+    ]);
+  });
+
+  it("removes unmatched root choices when a folder is named top-level", async () => {
+    const data: ComponentProps<typeof Categorize> = { ...props(), categories: [
+      { id: "root", path: "Allowance", folderId: null, group: null },
+      { id: "alpha", path: "Alpha › Shared", folderId: "alpha", group: "Alpha" },
+      { id: "named-root", path: "top-level › Shared", folderId: "top-level", group: "top-level" },
+    ] };
+    await act(async () => root.render(<Categorize {...data} />));
+    await click(picker("Example refund"));
+    await search("shared");
+    expect([...container.querySelectorAll("section button")].map((item) => item.textContent)).toEqual(["Alpha › Shared", "top-level › Shared"]);
+    expect(container.querySelector('section[aria-label="Top-level categories"]')).toBeNull();
+    await search("");
+    expect([...container.querySelectorAll("section button")].map((item) => item.textContent)).toEqual(["Allowance", "Alpha › Shared", "top-level › Shared"]);
+  });
+
+  it("matches Unicode case-equivalent prefixes while treating search punctuation literally", async () => {
+    const data: ComponentProps<typeof Categorize> = { ...props(), categories: [
+      { id: "greek", path: "ΟΣΑ", folderId: null, group: null },
+      { id: "literal", path: "Example [a].* (gift) \\ fund", folderId: null, group: null },
+    ] };
+    await act(async () => root.render(<Categorize {...data} />));
+    await click(picker("Example refund"));
+    for (const query of ["ΟΣ", "ος", "οσ"]) {
+      await search(query);
+      expect([...container.querySelectorAll("section button")].map((item) => item.textContent)).toEqual(["ΟΣΑ"]);
+    }
+    for (const query of ["[a].*", "(GIFT)", "\\"]) {
+      await search(query);
+      expect([...container.querySelectorAll("section button")].map((item) => item.textContent)).toEqual(["Example [a].* (gift) \\ fund"]);
+    }
+    await search("[missing]");
+    expect(container.textContent).toContain("No categories found.");
   });
 
   it("keeps the saved assignment and count while pending or rejected and prevents overlapping writes", async () => {

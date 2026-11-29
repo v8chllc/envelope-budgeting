@@ -14,7 +14,7 @@ import { getSettingsSession } from "./session";
 export type LoadError = Exclude<TransformResult, { kind: "rows" }> | { kind: "balance_error" } | { kind: "missing_card" };
 export type LoadResult = { ok: true } | { error: LoadError } | null;
 export type RunStep = "Reconcile" | "Categorize" | "Split ready" | "Done";
-export type CategoryOption = { id: string; path: string; group: string | null };
+export type CategoryOption = { id: string; path: string; folderId: string | null; group: string | null };
 
 function runState(latest: { balanceCents: number; doneAt: Date | null }, rows: { amountCents: number; envelopeId: string | null }[]) {
   const openTotalCents = rows.reduce((total, row) => total + row.amountCents, 0);
@@ -144,7 +144,7 @@ async function getCategoryRun(cardId: string, picker = false) {
     const byId = new Map(envelopes.map((item) => [item.id, item]));
     const categories: CategoryOption[] = budgetTree(folders, envelopes).filter((item) => item.kind === "envelope").map((item) => {
       const category = byId.get(item.id)!;
-      return { id: category.id, path: envelopePath(category, folders), group: category.folderId === null ? null : folderPath(category.folderId, folders).join(" › ") };
+      return { id: category.id, path: envelopePath(category, folders), folderId: category.folderId, group: category.folderId === null ? null : folderPath(category.folderId, folders).join(" › ") };
     });
     if (picker) {
       const folderOrder = new Map(budgetTree(folders, []).map((item, index) => [item.id, index]));

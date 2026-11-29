@@ -21,8 +21,11 @@ export function Categorize({ card, rows: initialRows, categories }: Props) {
   const [failure, setFailure] = useState<string>();
   const saving = useRef(false);
   const count = rows.filter((row) => row.envelopeId !== null).length;
-  const filtered = categories.filter((category) => category.path.toLowerCase().includes(search.toLowerCase()));
-  const groups = [...new Set(filtered.map((category) => category.group))];
+  // Unicode case folding keeps context-sensitive case forms equivalent; escape
+  // the query so punctuation still means a literal substring.
+  const query = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu");
+  const filtered = categories.filter((category) => query.test(category.path));
+  const groups = [...new Map(filtered.map((category) => [category.folderId, category.group]))];
   async function choose(rowId: string, envelopeId: string) {
     if (saving.current) return;
     saving.current = true; setPending(true); setFailure(undefined);
@@ -47,7 +50,7 @@ export function Categorize({ card, rows: initialRows, categories }: Props) {
         <button type="button" aria-label={`Category for ${row.description}: ${selected?.path ?? "Choose a category"}`} aria-expanded={opened === row.id} aria-controls={pickerId} disabled={pending} className={`${secondaryButton} w-full text-left`} onClick={() => { setOpened(opened === row.id ? null : row.id); setSearch(""); }}>{selected?.path ?? "Choose a category"}</button>
         {opened === row.id && <div id={pickerId} className="mt-2 rounded-lg border border-slate-200 bg-white p-3" onKeyDown={(event) => { if (event.key === "Escape") setOpened(null); }}>
           <label htmlFor={`${pickerId}-search`} className="text-sm font-medium text-slate-600">Search categories</label><input id={`${pickerId}-search`} type="search" autoFocus disabled={pending} value={search} onChange={(event) => setSearch(event.currentTarget.value)} className={fieldStyle} />
-          <div className="mt-3 max-h-64 overflow-y-auto">{groups.map((group) => <section key={group ?? "top-level"} aria-label={group ?? "Top-level categories"}>{group !== null && <h2 className="px-2 py-2 text-xs font-semibold text-slate-500">{group}</h2>}{filtered.filter((category) => category.group === group).map((category) => <button key={category.id} type="button" disabled={pending} className="block w-full rounded-md px-2 py-2 text-left text-sm hover:bg-indigo-50 disabled:opacity-60" onClick={() => { void choose(row.id, category.id); }}>{category.path}</button>)}</section>)}{filtered.length === 0 && <p className="px-2 py-2 text-sm text-slate-500">No categories found.</p>}</div>
+          <div className="mt-3 max-h-64 overflow-y-auto">{groups.map(([folderId, group]) => <section key={folderId === null ? "root" : `folder:${folderId}`} aria-label={group ?? "Top-level categories"}>{group !== null && <h2 className="px-2 py-2 text-xs font-semibold text-slate-500">{group}</h2>}{filtered.filter((category) => category.folderId === folderId).map((category) => <button key={category.id} type="button" disabled={pending} className="block w-full rounded-md px-2 py-2 text-left text-sm hover:bg-indigo-50 disabled:opacity-60" onClick={() => { void choose(row.id, category.id); }}>{category.path}</button>)}</section>)}{filtered.length === 0 && <p className="px-2 py-2 text-sm text-slate-500">No categories found.</p>}</div>
         </div>}
       </td></tr>;
     })}</tbody></table></div>
