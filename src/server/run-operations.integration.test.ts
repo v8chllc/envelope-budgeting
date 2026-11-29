@@ -15,7 +15,7 @@ vi.mock("./auth", () => ({ getAuth: () => state.auth, getSettingsAuth: () => sta
 vi.mock("./env", () => ({ getServerConfig: () => state.config }));
 vi.mock("next/headers", () => ({ headers: async () => state.headers }));
 import { addCard, getCards } from "./budget-operations";
-import { getCardsHome, loadRun } from "./run-operations";
+import { getCardsHome, getReconcile, loadRun, setRowOpen, updateRunBalance } from "./run-operations";
 import { amex } from "../lib/transformers/amex";
 import { chase } from "../lib/transformers/chase";
 
@@ -153,6 +153,70 @@ describe.sequential("authenticated run operations", () => {
     const before = await runSnapshot();
     expect(await loadRun(amexCard.id, upload("amex-business"))).toBeNull();
     expect(await getCardsHome()).toBeNull();
+    expect(await runSnapshot()).toEqual(before);
+  });
+
+  it("saves ticks only within the card's current run and resumes saved values", async () => {
+    await signIn(); const { amexCard, chaseCard } = await seedCards();
+    await loadRun(amexCard.id, upload("amex-platinum"));
+    await loadRun(chaseCard.id, upload("chase"));
+    const loaded = await getReconcile(amexCard.id);
+    if (loaded?.kind !== "run") throw new Error("Expected loaded run");
+    const row = loaded.rows[0];
+    const before = await runSnapshot();
+    expect(await setRowOpen(amexCard.id, row.id, true)).toEqual({ ok: true });
+    const ticked = await runSnapshot();
+    expect(ticked.runs).toEqual(before.runs);
+    expect(ticked.rows).toEqual(before.rows.map((item) => item.id === row.id ? { ...item, open: true } : item));
+    const resumed = await getReconcile(amexCard.id);
+    expect(resumed?.kind === "run" && resumed.rows.find((item) => item.id === row.id)?.open).toBe(true);
+    expect(await setRowOpen(amexCard.id, row.id, false)).toEqual({ ok: true });
+    expect(await runSnapshot()).toEqual(before);
+    const other = await getReconcile(chaseCard.id);
+    if (other?.kind !== "run") throw new Error("Expected other run");
+    for (const id of [other.rows[0].id, "unknown-row"]) {
+      expect(await setRowOpen(amexCard.id, id, true)).toEqual({ error: { kind: "not_found" } });
+      expect(await runSnapshot()).toEqual(before);
+    }
+    await loadRun(amexCard.id, upload("amex-business"));
+    const replaced = await runSnapshot();
+    expect(await setRowOpen(amexCard.id, row.id, true)).toEqual({ error: { kind: "not_found" } });
+    expect(await runSnapshot()).toEqual(replaced);
+  });
+
+  it("updates only the selected balance and rejects invalid values without changing ticks", async () => {
+    await signIn(); const { amexCard, chaseCard } = await seedCards();
+    await loadRun(amexCard.id, upload("amex-platinum", "0"));
+    await loadRun(chaseCard.id, upload("chase", "45"));
+    const loaded = await getReconcile(amexCard.id);
+    if (loaded?.kind !== "run") throw new Error("Expected loaded run");
+    await setRowOpen(amexCard.id, loaded.rows[0].id, true);
+    const before = await runSnapshot();
+    expect(await updateRunBalance(amexCard.id, "1,820.35")).toEqual({ ok: true });
+    const changed = await runSnapshot();
+    expect(changed.rows).toEqual(before.rows);
+    expect(changed.runs).toEqual(before.runs.map((item) => item.card_id === amexCard.id ? { ...item, balance_cents: "182035" } : item));
+    for (const value of ["", "12.345"]) {
+      expect(await updateRunBalance(amexCard.id, value)).toEqual({ error: { kind: "balance_error" } });
+      expect(await runSnapshot()).toEqual(changed);
+    }
+    expect(await updateRunBalance("missing-card", "10")).toEqual({ error: { kind: "not_found" } });
+    expect(await runSnapshot()).toEqual(changed);
+  });
+
+  it.each(["anonymous", "invalid", "expired", "removed"])("denies reconcile reads and mutations for a %s session", async (mode) => {
+    await signIn(); const { amexCard } = await seedCards();
+    await loadRun(amexCard.id, upload("amex-platinum"));
+    const loaded = await getReconcile(amexCard.id);
+    if (loaded?.kind !== "run") throw new Error("Expected loaded run");
+    if (mode === "anonymous") state.headers = new Headers();
+    if (mode === "invalid") state.headers = new Headers({ cookie: "better-auth.session_token=invalid" });
+    if (mode === "expired") await pool.query('update "session" set expires_at = now() - interval \'1 day\'');
+    if (mode === "removed") state.config = parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "" });
+    const before = await runSnapshot();
+    expect(await getReconcile(amexCard.id)).toBeNull();
+    expect(await setRowOpen(amexCard.id, loaded.rows[0].id, true)).toBeNull();
+    expect(await updateRunBalance(amexCard.id, "45")).toBeNull();
     expect(await runSnapshot()).toEqual(before);
   });
 
