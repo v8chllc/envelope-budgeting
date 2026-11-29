@@ -46,7 +46,7 @@ describe("mounted Reconcile interactions", () => {
     expect(boxes()[0].parentElement!.textContent).toBe("Open");
     expect(tile("Open total")).toBe("Open total$10.00");
     expect(tile("Difference")).toBe("Difference$0.00");
-    expect(container.querySelector('a[href="/"]')!.textContent).toBe("Continue to categorize");
+    expect(container.querySelector('a[href="/cards/example-card/categorize"]')!.textContent).toBe("Continue to categorize");
     await click(boxes()[0]);
     expect(setRowOpen).toHaveBeenLastCalledWith("example-card", "row-0", false);
     expect(boxes()[0].parentElement!.textContent).toBe("Not open");
