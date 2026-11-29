@@ -87,6 +87,21 @@ describe("mounted Reconcile interactions", () => {
     expect(button("Continue to categorize").disabled).toBe(true);
   });
 
+  it("falls back to the latest confirmed tick when a pending tick fails", async () => {
+    let finish!: (value: Awaited<ReturnType<typeof setRowOpen>>) => void;
+    vi.mocked(setRowOpen).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const initial = props(); initial.rows[0].open = true;
+    await act(async () => root.render(<Reconcile {...initial} />));
+    await click(boxes()[0]);
+    const refreshed = props();
+    await act(async () => root.render(<Reconcile {...refreshed} />));
+    expect(boxes()[0].checked).toBe(false);
+    await act(async () => finish({ error: { kind: "not_found" } }));
+    expect(boxes()[0].checked).toBe(false);
+    expect(tile("Difference")).toBe("Difference$10.00");
+    expect(button("Continue to categorize").disabled).toBe(true);
+  });
+
   it("computes large cancelling amounts exactly", async () => {
     const data = props(); data.run.balanceCents = 1;
     [9007199254740991, 2, -9007199254740991].forEach((amount, i) => { data.rows[i].amountCents = amount; data.rows[i].open = true; });
