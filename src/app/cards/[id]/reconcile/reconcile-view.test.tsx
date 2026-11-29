@@ -1,0 +1,92 @@
+// @vitest-environment jsdom
+import { act, type ComponentProps } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: () => {} }) }));
+vi.mock("@/server/run-operations", () => ({ setRowOpen: vi.fn(), updateRunBalance: vi.fn() }));
+import { setRowOpen, updateRunBalance } from "@/server/run-operations";
+import { Reconcile } from "./reconcile-view";
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+let container: HTMLDivElement, root: Root;
+const props = (): ComponentProps<typeof Reconcile> => ({
+  card: { id: "example-card", name: "Example Amex", format: "amex" },
+  run: { id: "example-run", cardId: "example-card", uploadedAt: new Date("2026-11-15T02:00:00Z"), balanceCents: 1000, doneAt: null },
+  rows: Array.from({ length: 23 }, (_, i) => ({ id: `row-${i}`, runId: "example-run", position: i + 1, date: "2026-11-14", description: `Example merchant ${i}`, amountCents: i === 1 ? -250 : 1000, open: false, envelopeId: null })),
+});
+beforeEach(() => {
+  vi.mocked(setRowOpen).mockReset().mockResolvedValue({ ok: true });
+  vi.mocked(updateRunBalance).mockReset().mockImplementation(async (_id, value) => value === "unreadable" || value === "" ? { error: { kind: "balance_error" } } : { ok: true });
+  container = document.createElement("div"); document.body.append(container); root = createRoot(container);
+});
+afterEach(async () => { await act(async () => root.unmount()); container.remove(); });
+const button = (text: string) => [...container.querySelectorAll("button")].find((item) => item.textContent === text)!;
+const boxes = () => [...container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+const tile = (name: string) => container.querySelector(`section[aria-label="${name}"]`)!.textContent;
+async function click(element: HTMLElement) { await act(async () => element.click()); }
+async function enter(value: string) {
+  const input = container.querySelector<HTMLInputElement>("#reconcile-balance")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+describe("mounted Reconcile interactions", () => {
+  it("saves live ticks, reveals all 23 rows, and saves or validates the balance without losing ticks", async () => {
+    await act(async () => root.render(<Reconcile {...props()} />));
+    expect(boxes()).toHaveLength(10);
+    expect(container.textContent).toContain("Showing 10 of 23 rows");
+    expect(boxes().every((box) => !box.checked && box.parentElement!.textContent === "Not open")).toBe(true);
+    expect(button("Continue to categorize").disabled).toBe(true);
+    await click(boxes()[0]);
+    expect(setRowOpen).toHaveBeenLastCalledWith("example-card", "row-0", true);
+    expect(boxes()[0].parentElement!.textContent).toBe("Open");
+    expect(tile("Open total")).toBe("Open total$10.00");
+    expect(tile("Difference")).toBe("Difference$0.00");
+    expect(container.querySelector('a[href="/"]')!.textContent).toBe("Continue to categorize");
+    await click(boxes()[0]);
+    expect(setRowOpen).toHaveBeenLastCalledWith("example-card", "row-0", false);
+    expect(boxes()[0].parentElement!.textContent).toBe("Not open");
+    expect(tile("Open total")).toBe("Open total$0.00");
+    expect(tile("Difference")).toBe("Difference$10.00");
+    expect(button("Continue to categorize").disabled).toBe(true);
+    await click(boxes()[0]);
+    await click(button("Load more"));
+    expect(boxes()).toHaveLength(20); expect(container.textContent).toContain("Showing 20 of 23 rows");
+    expect(boxes()[0].checked).toBe(true);
+    await click(button("Load more"));
+    expect(boxes()).toHaveLength(23); expect(container.textContent).toContain("Showing 23 of 23 rows");
+    expect(button("Load more")).toBeUndefined(); expect(boxes()[0].checked).toBe(true);
+    await click(button("Edit"));
+    expect(container.querySelector<HTMLInputElement>("#reconcile-balance")!.value).toBe("10.00");
+    expect(button("Done")).toBeTruthy();
+    await enter("unreadable"); await click(button("Done"));
+    expect(updateRunBalance).toHaveBeenLastCalledWith("example-card", "unreadable");
+    expect(container.querySelector('[role="alert"]')!.textContent).toBe("Enter the card balance, such as 1,820.35.");
+    expect(tile("Difference")).toBe("Difference$0.00"); expect(boxes()[0].checked).toBe(true);
+    await enter("1,820.35"); await click(button("Done"));
+    expect(updateRunBalance).toHaveBeenLastCalledWith("example-card", "1,820.35");
+    expect(tile("Card balance")).toBe("Card balanceEdit$1,820.35");
+    expect(tile("Difference")).toBe("Difference$1,810.35");
+    expect(boxes()[0].checked).toBe(true); expect(button("Continue to categorize").disabled).toBe(true);
+    await click(button("Edit")); await enter("-12.50"); await click(button("Done"));
+    expect(tile("Card balance")).toBe("Card balanceEdit−$12.50");
+    expect(tile("Difference")).toBe("Difference−$22.50");
+  });
+
+  it("shows optimistic totals while saving, prevents overlapping writes and restores rejected ticks", async () => {
+    let finish!: (value: Awaited<ReturnType<typeof setRowOpen>>) => void;
+    vi.mocked(setRowOpen).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    await act(async () => root.render(<Reconcile {...props()} />));
+    await click(boxes()[0]);
+    expect(tile("Difference")).toBe("Difference$0.00");
+    expect(boxes()[0].checked).toBe(true); expect(boxes().every((box) => box.disabled)).toBe(true);
+    expect(button("Edit").disabled).toBe(true); expect(button("Continue to categorize").disabled).toBe(true);
+    await click(boxes()[1]); expect(setRowOpen).toHaveBeenCalledTimes(1);
+    await act(async () => finish({ error: { kind: "not_found" } }));
+    expect(boxes()[0].checked).toBe(false); expect(tile("Difference")).toBe("Difference$10.00");
+    expect(container.querySelector('[role="alert"]')!.textContent).toBe("Unable to save this row. Please try again.");
+    expect(boxes()[0].disabled).toBe(false);
+  });
+});
