@@ -16,14 +16,14 @@ function balanceText(cents: number) {
 
 export function Reconcile({ card, run, rows: initialRows }: Props) {
   const router = useRouter();
-  const [rows, setRows] = useState(initialRows);
+  const [confirmedRows, setConfirmedRows] = useState(initialRows);
   const [shown, setShown] = useState(10);
   const [balance, setBalance] = useState(run.balanceCents);
   const [pendingTick, setPendingTick] = useState<{ id: string; open: boolean } | null>(null);
   const [snapshot, setSnapshot] = useState({ rows: initialRows, balance: run.balanceCents });
   if (snapshot.rows !== initialRows || snapshot.balance !== run.balanceCents) {
     setSnapshot({ rows: initialRows, balance: run.balanceCents });
-    setRows(pendingTick ? initialRows.map((row) => row.id === pendingTick?.id ? { ...row, open: pendingTick.open } : row) : initialRows); setBalance(run.balanceCents);
+    setConfirmedRows(initialRows); setBalance(run.balanceCents);
   }
   const [editing, setEditing] = useState(false);
   const [entered, setEntered] = useState(balanceText(balance));
@@ -31,20 +31,20 @@ export function Reconcile({ card, run, rows: initialRows }: Props) {
   const [failure, setFailure] = useState<string>();
   const [pending, setPending] = useState(false);
   const saving = useRef(false);
+  const rows = pendingTick ? confirmedRows.map((row) => row.id === pendingTick.id ? { ...row, open: pendingTick.open } : row) : confirmedRows;
   const openTotal = rows.reduce((total, row) => total + (row.open ? BigInt(row.amountCents) : BigInt(0)), BigInt(0));
   const difference = BigInt(balance) - openTotal;
   async function tick(id: string, open: boolean) {
     if (saving.current) return;
     saving.current = true; setPending(true); setFailure(undefined);
     setPendingTick({ id, open });
-    const before = rows;
-    setRows(rows.map((row) => row.id === id ? { ...row, open } : row));
     try {
       const result = await setRowOpen(card.id, id, open);
       if (!result || "error" in result) { router.refresh(); throw new Error("Save failed"); }
+      setConfirmedRows((current) => current.map((row) => row.id === id ? { ...row, open } : row));
       router.refresh();
     } catch {
-      setRows((current) => current.map((row) => row.id === id ? { ...row, open: before.find((item) => item.id === id)?.open ?? row.open } : row)); setFailure("Unable to save this row. Please try again.");
+      setFailure("Unable to save this row. Please try again.");
     } finally { setPendingTick(null); saving.current = false; setPending(false); }
   }
   async function saveBalance() {
