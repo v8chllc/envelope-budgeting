@@ -52,9 +52,10 @@ Only open rows contribute to the open total. Difference is the entered balance
 minus that total. A card with no run is at Upload. Otherwise the step is
 Reconcile while difference is nonzero, then Categorize while any open row lacks
 an envelope, then Split ready, or Done once `done_at` is set. Cards figures are
-read from one consistent database snapshot. Cards at Reconcile or Categorize
-offer Continue to Reconcile; cards at Upload, Split ready or Done offer Upload
-export. Categorize and Split screens are not implemented.
+read from one consistent database snapshot. Cards at Reconcile offer Continue to
+Reconcile; cards at Categorize offer Continue to Categorize. Cards at Split ready
+or Done offer View split plus Upload export for the next run. Cards at Upload
+offer Upload export.
 
 ## Reconcile
 
@@ -70,11 +71,41 @@ and Done saves it using the same decimal forms as Upload, without changing ticks
 Invalid balances save nothing. Failed saves show an error; a failed tick returns
 to its saved value.
 
-Continue to categorize is enabled only when the difference is zero. It currently
-returns to the Cards home; Categorize is not implemented. A card without a run
-opens Upload, and an unknown card returns 404. All reads and writes check the
+Continue to categorize is enabled only when the difference is zero and links to
+`/cards/<card id>/categorize`. A card without a run opens Upload, and an unknown
+card returns 404. All reads and writes check the
 server session and allowlist; writes resolve the current run from the card id
 and share the Upload and Settings transaction lock.
+
+## Categorize and Split
+
+Categorize lists only open rows, in Reconcile's date and position order. Every
+open row needs a category before continuing to `/cards/<card id>/split`. Each
+choice saves immediately. The searchable picker matches the category path
+case-insensitively, with top-level categories first and no group heading;
+folder-path groups follow Settings tree order, including parents before children.
+
+Split shows the current balance and sums only open rows per category, omitting
+zero sums. Categories follow Settings tree order, with folders before categories
+at each level and case-insensitive alphabetical order. Total is the sum of the
+listed amounts. Copy all writes one line per listed category to the clipboard:
+category path, a tab, then a plain signed decimal such as `84.12` or `-25.45`,
+joined by newlines, with no total line. Entry in Goodbudget stays manual.
+
+Mark entered in Goodbudget sets `done_at` only when the rendered run is still
+the card's current run and is Split ready, then returns to Cards. Done retains
+Split, Copy all and Back to categorize and hides the completion action. A
+successful category, tick or balance operation clears `done_at`, including a
+save of an unchanged value. Unticking retains the row's category while excluding
+its amount from Split. Replacing the upload starts a new run.
+
+Both pages check the server session and allowlist, return 404 for an unknown
+card, and redirect a card without a run to Upload. Categorize redirects a
+nonzero difference to Reconcile. Split redirects a nonzero difference to
+Reconcile and uncategorized open rows to Categorize. Category saves resolve the
+current run on the server and accept only its open rows and existing envelopes.
+Completion uses the rendered run ID only as a precondition. All writers share
+the transaction lock with Upload and Settings.
 
 ## Issuer exports
 

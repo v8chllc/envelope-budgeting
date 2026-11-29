@@ -4,7 +4,8 @@ A personal envelope-budgeting web app.
 
 The app provides magic-link sign-in, a server session gate, Settings for a
 folder/category tree and cards, issuer-export Upload, a Cards home showing each
-card's latest run, and Reconcile with saved ticks and an editable balance.
+card's latest run, Reconcile with saved ticks and an editable balance, Categorize
+with saved category choices, and a Split to enter manually in Goodbudget.
 Categories are envelopes; cards store a name and an Amex or Chase issuer format.
 The code is public; the data is not. Fixtures and examples use made-up values.
 
@@ -194,9 +195,9 @@ real exports, account data or production services for inspection.
    to inspect the negative balance/difference and reversed issuer signs.
 8. Compare `/` and the Upload states with Figma frames **1 Cards**, **1a Cards:
    no cards yet**, **2 Upload**, **2a Upload: no file yet**, **2b Upload: columns
-   don’t match** and **2c Upload: empty file**. Cards at Reconcile or Categorize
-   offer **Continue** to Reconcile; Upload, Split ready and Done keep
-   **Upload export**.
+   don’t match** and **2c Upload: empty file**. Cards at Reconcile offer **Continue** to Reconcile;
+   Categorize offers **Continue** to Categorize. Split ready and Done offer
+   **View split** plus **Upload export**; Upload offers **Upload export**.
 
 Rendering tests check exact Upload copy and preview states. Server-path
 integration tests cover Cards figures, session gates and the actual load action.
@@ -205,8 +206,8 @@ Visual acceptance remains sponsor judgement before merge.
 ## Inspect Reconcile
 
 Use the same local synthetic sign-in and upload procedure above. Loading a
-fixture opens `/cards/<card id>/reconcile`; **Continue** on the Cards home also
-returns to that card's Reconcile page.
+fixture opens `/cards/<card id>/reconcile`; **Continue** on the Cards home
+returns there while the card is at Reconcile.
 
 1. Check the top bar, **✓ Upload → 2. Reconcile → 3. Categorize → 4. Split**
    stepper, card heading and subtitle. The table shows dates most recent first,
@@ -220,8 +221,8 @@ returns to that card's Reconcile page.
    unchanged. Try `1,820.35`, `1820.35` and `-12.50` to inspect valid saves.
 4. Keep only one row ticked, then Edit the balance to that row's signed amount.
    Difference becomes `$0.00` and **Continue to categorize** becomes a link to
-   `/`. A nonzero difference disables it. Categorize and Split are not yet
-   implemented. The Cards home reflects the saved figures and computed step.
+   `/cards/<card id>/categorize`. A nonzero difference disables it. The Cards
+   home reflects the saved figures and computed step.
 5. For paging, upload a synthetic Amex CSV with headers `Date,Description,Amount`
    and 23 made-up transaction rows across several dates, including two on the
    same date. Confirm **Showing 10 of 23 rows**, tick an early row, then choose
@@ -229,11 +230,75 @@ returns to that card's Reconcile page.
    and Load more disappears when all rows are visible.
 6. Compare the initial screen and balance-editing state with Figma frames
    **3 Reconcile** and **Card balance tile (editing)**. The sponsor judges visual
-   acceptance before merge, including the temporary return to Cards.
+   acceptance before merge.
 
 Server-path integration tests exercise the route with a real synthetic session
 and a 23-row run loaded through the server operation. Mounted rendering tests
 exercise the actual screen's ticks, paging, balance forms and Continue state.
+
+## Inspect Categorize and Split
+
+Use the local setup above, start `mise exec -- pnpm dev`, and sign in through
+Mailpit with the synthetic allowlisted address. Use only made-up data and the
+loopback services. In Settings, create `Food` with categories `Dining` and
+`Zero`, plus the top-level category `Allowance`, and a card `Example Amex`.
+Save this synthetic CSV outside the repository:
+
+```csv
+Date,Description,Amount
+11/01/2026,Example allowance,84.12
+11/03/2026,Example refund,-25.45
+11/02/2026,Example debit,10.00
+11/02/2026,Example credit,-10.00
+11/04/2026,Example excluded,999.00
+```
+
+1. Upload it to Example Amex with balance `58.67`. On Reconcile, tick every
+   row except Example excluded. Difference is `$0.00`. Choose **Continue to
+   categorize**, which opens `/cards/<card id>/categorize`. Cards home now
+   offers **Continue** to the same page.
+2. Compare the screen with Figma **4 Categorize**: the stepper, heading,
+   **0 of 4 open rows categorized**, Date/Description/Amount/Category table,
+   signed amounts, footnote and disabled **Continue to split**. Example excluded
+   is absent. The rows are newest first, with Example debit before Example
+   credit on their shared date.
+3. Open **Choose a category**. Check **Search categories**, top-level Allowance
+   without a heading, and the Food group. Search `fOoD` and check the matching
+   paths. Assign Example allowance to Allowance, Example refund to Food › Dining,
+   and Example debit and Example credit to Food › Zero. Each choice updates its
+   row and the count immediately. Reload to confirm saved choices. At **4 of 4**,
+   **Continue to split** links to `/cards/<card id>/split`. **Back to reconcile**
+   returns to Reconcile without losing categories.
+4. Open Split and compare it with Figma **5 Split**: stepper, heading, pinned
+   subtitle, **Current balance $58.67**, Copy all, Category/Amount table, Total,
+   note and both bottom actions. The rows are **Food › Dining −$25.45**, then
+   **Allowance $84.12**, and **Total $58.67**. Food › Zero and the excluded row's
+   amount are absent. **Copy all** copies these two lines with literal tabs:
+
+   ```text
+   Food › Dining	-25.45
+   Allowance	84.12
+   ```
+
+5. Paste into a local plain-text editor to inspect the tabs and decimal signs.
+   The app sends nothing to Goodbudget and records no payment. Enter the split
+   manually when appropriate. For this synthetic inspection, choose **Mark
+   entered in Goodbudget**: it returns to Cards, whose step is **Done** and whose
+   actions are **View split** and the secondary **Upload export** link.
+6. **View split** retains the totals, Copy all and **Back to categorize**, with
+   no completion button. Go back and save a category again; Cards returns to
+   **Split ready**. Mark entered again, then change a tick or balance in
+   Reconcile: the run leaves Done. Unticking a row retains its category but
+   removes its amount from Split after reconciling the balance.
+7. Both new pages redirect to sign-in after signing out. An unreconciled run
+   redirects from either page to Reconcile; a reconciled run with a missing
+   category redirects from Split to Categorize. A new upload starts the next
+   run; use the Cards home **Upload export** link on Split ready or Done.
+
+Server-path integration tests reach both screens with synthetic sessions and
+operation-created run state; rendering tests cover category interaction and
+clipboard text. The sponsor judges the two screens against Figma before merge,
+including the secondary Upload export link on Split ready and Done cards.
 
 ## Governing documents
 

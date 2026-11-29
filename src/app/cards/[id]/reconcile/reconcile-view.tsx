@@ -3,16 +3,14 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
-import { money, transactionDate, uploadDate } from "@/lib/run-format";
+import { balanceText, money, transactionDate, uploadDate } from "@/lib/run-format";
 import { parseCents } from "@/lib/transformers/shared";
 import { setRowOpen, updateRunBalance, type getReconcile } from "@/server/run-operations";
 import { alertStyle, fieldStyle, primaryButton, secondaryButton } from "../../../settings/form-styles";
 
 type Snapshot = Extract<NonNullable<Awaited<ReturnType<typeof getReconcile>>>, { kind: "run" }>;
 type Props = Pick<Snapshot, "card" | "run" | "rows">;
-function balanceText(cents: number) {
-  return `${cents < 0 ? "-" : ""}${Math.floor(Math.abs(cents) / 100)}.${String(Math.abs(cents) % 100).padStart(2, "0")}`;
-}
+
 
 export function Reconcile({ card, run, rows: initialRows }: Props) {
   const router = useRouter();
@@ -78,6 +76,6 @@ export function Reconcile({ card, run, rows: initialRows }: Props) {
     {failure && <p role="alert" className={`${alertStyle} mb-5`}>{failure}</p>}
     <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white"><table className="w-full text-left text-sm"><thead className="bg-slate-50 text-slate-500"><tr>{["Open", "Date", "Description", "Debit", "Credit"].map((heading) => <th key={heading} scope="col" className="px-5 py-3 font-medium">{heading}</th>)}</tr></thead><tbody>{rows.slice(0, shown).map((row) => <tr key={row.id} className="border-t border-slate-100"><td className="px-5 py-4"><label className="inline-flex items-center gap-2 whitespace-nowrap text-slate-600"><input type="checkbox" checked={row.open} disabled={pending} onChange={(event) => { void tick(row.id, event.currentTarget.checked); }} className="accent-indigo-600" />{row.open ? "Open" : "Not open"}</label></td><td className="whitespace-nowrap px-5 py-4 text-slate-600">{transactionDate(row.date)}</td><td className="px-5 py-4">{row.description}</td><td className="whitespace-nowrap px-5 py-4 tabular-nums">{row.amountCents >= 0 ? money(row.amountCents) : ""}</td><td className="whitespace-nowrap px-5 py-4 tabular-nums">{row.amountCents < 0 ? money(row.amountCents) : ""}</td></tr>)}</tbody></table></div>
     <div className="mt-5 flex flex-wrap items-center justify-between gap-4"><p className="text-sm text-slate-500">Showing {Math.min(shown, rows.length)} of {rows.length} rows</p>{shown < rows.length && <button type="button" className={secondaryButton} onClick={() => setShown(shown + 10)}>Load more</button>}</div>
-    <div className="mt-8 flex justify-end">{difference === BigInt(0) && !pending ? <Link href="/" className={primaryButton}>Continue to categorize</Link> : <button type="button" disabled className={primaryButton}>Continue to categorize</button>}</div>
+    <div className="mt-8 flex justify-end">{difference === BigInt(0) && !pending ? <Link href={`/cards/${encodeURIComponent(card.id)}/categorize`} className={primaryButton}>Continue to categorize</Link> : <button type="button" disabled className={primaryButton}>Continue to categorize</button>}</div>
   </main>;
 }

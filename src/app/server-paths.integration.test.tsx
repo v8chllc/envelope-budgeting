@@ -20,6 +20,8 @@ vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 import HomePage from "./page";
 import SignInPage from "./sign-in/page";
 import { signOut } from "./sign-out";
+import SplitPage from "./cards/[id]/split/page";
+import { submitMarkEntered } from "./cards/[id]/split/actions";
 import CategorizePage from "./cards/[id]/categorize/page";
 import ReconcilePage from "./cards/[id]/reconcile/page";
 import { loadRun, setRowEnvelope, setRowOpen, updateRunBalance } from "../server/run-operations";
@@ -172,8 +174,10 @@ describe.sequential("Cards and Upload server paths", () => {
       expect(cells(rows[index]).slice(0, 5)).toEqual(["Nov 14", "$10.00", "$10.00", "$0.00", step]);
     }
     for (const [index, id] of ["upload", "reconcile", "categorize", "split", "done"].entries()) {
-      const continuing = id === "reconcile" || id === "categorize";
-      expect(rows[index]).toMatch(new RegExp(`href="/cards/${id}/${continuing ? "reconcile" : "upload"}"[^>]*>${continuing ? "Continue" : "Upload export"}</a>`));
+      const target = id === "reconcile" || id === "categorize" ? id : id === "upload" ? "upload" : "split";
+      const label = target === "split" ? "View split" : target === "upload" ? "Upload export" : "Continue";
+      expect(rows[index]).toMatch(new RegExp(`href="/cards/${id}/${target}"[^>]*>${label}</a>`));
+      if (target === "split") expect(rows[index]).toMatch(new RegExp(`href="/cards/${id}/upload"[^>]*>Upload export</a>`));
     }
     expect(html).not.toContain("Signed in as");
     expect(html.match(/>Sign out<\/button>/g)).toHaveLength(1);
@@ -277,5 +281,66 @@ describe.sequential("Categorize server paths", () => {
     const complete = renderToStaticMarkup(await page("amex"));
     expect(complete).toContain("3 of 3 open rows categorized");
     expect(complete).toMatch(/href="\/cards\/amex\/split"[^>]*>Continue to split<\/a>/);
+  });
+});
+
+describe.sequential("Split server paths", () => {
+  const page = (id: string) => SplitPage({ params: Promise.resolve({ id }) });
+  it.each(["anonymous", "invalid", "expired", "removed"])("gates Split and completion on the server for a %s session", async (mode) => {
+    if (mode === "expired" || mode === "removed") await signIn();
+    if (mode === "invalid") state.headers = new Headers({ cookie: "better-auth.session_token=invalid" });
+    if (mode === "expired") await pool.query('update "session" set expires_at = now() - interval \'1 day\'');
+    if (mode === "removed") state.config = parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "" });
+    await expect(page("missing")).rejects.toThrow(/^REDIRECT \/sign-in$/);
+    await expect(submitMarkEntered("missing", "unknown-run")).rejects.toThrow(/^REDIRECT \/sign-in$/);
+  });
+  it("returns 404 for an unknown Split card and redirects a card without a run to Upload", async () => {
+    await signIn();
+    await expect(page("missing")).rejects.toThrow(/^NOT_FOUND$/);
+    await database.insert(schema.card).values({ id: "amex", name: "Example Amex", format: "amex" });
+    await expect(page("amex")).rejects.toThrow(/^REDIRECT \/cards\/amex\/upload$/);
+  });
+  it("guards steps, renders exact tree-ordered nonzero totals and completes the rendered current run", async () => {
+    await signIn();
+    await database.insert(schema.card).values({ id: "amex", name: "Example Amex", format: "amex" });
+    await database.insert(schema.folder).values({ id: "food", name: "Food" });
+    await database.insert(schema.envelope).values([
+      { id: "root", name: "Allowance" }, { id: "negative", name: "Dining", folderId: "food" }, { id: "zero", name: "Zero", folderId: "food" },
+    ]);
+    const form = new FormData(); form.set("balance", "58.67");
+    form.set("file", new File(["Date,Description,Amount\n11/01/2026,Example allowance,84.12\n11/03/2026,Example refund,-25.45\n11/02/2026,Example debit,10.00\n11/02/2026,Example credit,-10.00\n11/04/2026,Example excluded,999.00"], "synthetic.csv"));
+    expect(await loadRun("amex", form)).toEqual({ ok: true });
+    await expect(page("amex")).rejects.toThrow(/^REDIRECT \/cards\/amex\/reconcile$/);
+    const [loaded] = await database.select().from(schema.run);
+    const saved = await database.select().from(schema.runRow);
+    for (const row of saved.filter((item) => item.position < 5)) expect(await setRowOpen("amex", row.id, true)).toEqual({ ok: true });
+    await expect(page("amex")).rejects.toThrow(/^REDIRECT \/cards\/amex\/categorize$/);
+    const ids = ["root", "negative", "zero", "zero", "root"];
+    for (const row of saved) {
+      if (row.position === 5) await setRowOpen("amex", row.id, true);
+      expect(await setRowEnvelope("amex", row.id, ids[row.position - 1])).toEqual({ ok: true });
+      if (row.position === 5) await setRowOpen("amex", row.id, false);
+    }
+    const html = renderToStaticMarkup(await page("amex"));
+    expect(html).toContain("Example Amex: split");
+    expect(html).toContain("Enter these amounts as the split of the card payment in Goodbudget");
+    expect(html).toContain('aria-label="Main navigation"'); expect(html).toContain("Sign out");
+    expect(html).toContain("✓ Upload → ✓ Reconcile → ✓ Categorize → ");
+    expect(html).toMatch(/aria-label="Current balance"[^]*?<p[^>]*>\$58\.67<\/p>/);
+    const rows = [...html.matchAll(/<tr class="border-t[^>]*>(.*?)<\/tr>/g)].map((match) => match[1].replace(/<[^>]*>/g, ""));
+    expect(rows).toEqual(["Food › Dining−$25.45", "Allowance$84.12", "Total$58.67"]);
+    expect(html).not.toContain("Food › Zero"); expect(html).not.toContain("$999.00");
+    expect(html).toContain("Copy all"); expect(html).toContain("Mark entered in Goodbudget");
+    expect(html).toMatch(/href="\/cards\/amex\/categorize"[^>]*>Back to categorize<\/a>/);
+    expect(await submitMarkEntered("amex", "unknown-run")).toEqual({ kind: "conflict" });
+    await expect(submitMarkEntered("amex", loaded.id)).rejects.toThrow(/^REDIRECT \/$/);
+    expect(revalidatePath).toHaveBeenCalledWith("/"); expect(revalidatePath).toHaveBeenCalledWith("/cards/amex/split");
+    const done = renderToStaticMarkup(await page("amex"));
+    expect(done).not.toContain("Mark entered in Goodbudget");
+    expect(done).toContain("Copy all"); expect(done).toContain("Back to categorize"); expect(done).toContain("$58.67");
+    const home = renderToStaticMarkup(await HomePage());
+    expect(home).toContain("Done"); expect(home).toMatch(/href="\/cards\/amex\/split"[^>]*>View split<\/a>/);
+    expect(home).toMatch(/href="\/cards\/amex\/upload"[^>]*>Upload export<\/a>/);
+    expect(await submitMarkEntered("amex", loaded.id)).toEqual({ kind: "conflict" });
   });
 });

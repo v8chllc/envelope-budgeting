@@ -12,3 +12,8 @@ export function transactionDate(date: string): string {
 export function uploadDate(date: Date): string {
   return new Intl.DateTimeFormat("en-US", { month: "short", day: "2-digit", timeZone: "America/Chicago" }).format(date);
 }
+
+/** A plain decimal for balance fields and Goodbudget's tab-separated split. */
+export function balanceText(cents: number): string {
+  return `${cents < 0 ? "-" : ""}${Math.floor(Math.abs(cents) / 100)}.${String(Math.abs(cents) % 100).padStart(2, "0")}`;
+}
