@@ -63,8 +63,9 @@ export function transform(csv: string, dateHeader: string, sign: 1 | -1): Transf
     if (record.every((field) => !field.trim())) continue;
     const date = calendarDate(record[columns[0]] ?? "");
     const amount = parseCents(record[columns[2]] ?? "");
-    if (!date || amount === null) return { kind: "bad_row", row: index };
-    rows.push({ date, description: (record[columns[1]] ?? "").trim(), amountCents: amount === 0 ? 0 : sign * amount, position: index });
+    const description = (record[columns[1]] ?? "").trim();
+    if (!date || amount === null || description.includes("\0")) return { kind: "bad_row", row: index };
+    rows.push({ date, description, amountCents: amount === 0 ? 0 : sign * amount, position: index });
   }
   return rows.length ? { kind: "rows", rows } : { kind: "no_rows" };
 }
