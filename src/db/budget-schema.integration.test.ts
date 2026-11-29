@@ -2,7 +2,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { localTestDatabaseUrl } from "../../tests/support/local-test-db";
-import { card, envelope, folder } from "./budget-schema";
+import { card, envelope, folder, run, runRow } from "./budget-schema";
 
 const pool = new Pool({ connectionString: localTestDatabaseUrl(process.env.TEST_DATABASE_URL) });
 const database = drizzle(pool);
@@ -17,6 +17,16 @@ describe.sequential("budgeting schema on the migrated test database", () => {
     await database.insert(envelope).values({ id: "category", name: "Groceries", folderId: "root" });
     await database.insert(card).values({ id: "card", name: "Example card", format: "amex" });
     expect(await database.select().from(envelope)).toEqual([{ id: "category", name: "Groceries", folderId: "root" }]);
+  });
+
+  it("allows only one run per card and stores date-only rows with unticked defaults", async () => {
+    await database.insert(card).values({ id: "card", name: "Example", format: "amex" });
+    const uploadedAt = new Date("2026-11-14T18:00:00Z");
+    await database.insert(run).values({ id: "run", cardId: "card", uploadedAt, balanceCents: 124018 });
+    await expect(pool.query(`insert into "run" (id, card_id, balance_cents) values ('second', 'card', 0)`)).rejects.toMatchObject({ code: "23505" });
+    await database.insert(runRow).values({ id: "row", runId: "run", position: 1, date: "2026-11-14", description: "Example merchant", amountCents: -2545 });
+    expect(await database.select().from(run)).toEqual([{ id: "run", cardId: "card", uploadedAt, balanceCents: 124018, doneAt: null }]);
+    expect(await database.select().from(runRow)).toEqual([{ id: "row", runId: "run", position: 1, date: "2026-11-14", description: "Example merchant", amountCents: -2545, open: false, envelopeId: null }]);
   });
 
   it.each([null, "parent"])("rejects case-insensitive sibling folder duplicates under %s", async (parent) => {
