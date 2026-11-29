@@ -46,6 +46,7 @@ async function mutate(kind: keyof typeof duplicate, action: (tx: Transaction) =>
     const code = databaseCode(error);
     if (code === "23505") return { error: duplicate[kind] };
     if (code === "23503" && kind === "folder") return { error: notEmpty };
+    if (code === "23503" && kind === "envelope") return { error: "This category is used in a card's latest run and can't be deleted." };
     throw new Error("Unable to update settings.");
   }
 }

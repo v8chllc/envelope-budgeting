@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { check, pgTable, text, uniqueIndex, type AnyPgColumn } from "drizzle-orm/pg-core";
+import { bigint, boolean, check, date, integer, pgTable, text, timestamp, uniqueIndex, type AnyPgColumn } from "drizzle-orm/pg-core";
 
 export const folder = pgTable("folder", {
   id: text("id").primaryKey(),
@@ -30,4 +30,25 @@ export const card = pgTable("card", {
   uniqueIndex("card_name_unique").on(sql`budget_case_fold(${table.name}) collate "C"`),
   check("card_format_valid", sql`${table.format} in ('amex', 'chase')`),
   check("card_name_valid", sql`length(btrim(${table.name})) > 0 and length(${table.name}) <= 100`),
+]);
+
+export const run = pgTable("run", {
+  id: text("id").primaryKey(),
+  cardId: text("card_id").notNull().references(() => card.id, { onDelete: "cascade" }).unique(),
+  uploadedAt: timestamp("uploaded_at", { withTimezone: true }).defaultNow().notNull(),
+  balanceCents: bigint("balance_cents", { mode: "number" }).notNull(),
+  doneAt: timestamp("done_at", { withTimezone: true }),
+});
+
+export const runRow = pgTable("run_row", {
+  id: text("id").primaryKey(),
+  runId: text("run_id").notNull().references(() => run.id, { onDelete: "cascade" }),
+  position: integer("position").notNull(),
+  date: date("date", { mode: "string" }).notNull(),
+  description: text("description").notNull(),
+  amountCents: bigint("amount_cents", { mode: "number" }).notNull(),
+  open: boolean("open").default(false).notNull(),
+  envelopeId: text("envelope_id").references(() => envelope.id, { onDelete: "restrict" }),
+}, (table) => [
+  uniqueIndex("run_row_position_unique").on(table.runId, table.position),
 ]);

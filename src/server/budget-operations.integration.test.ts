@@ -46,7 +46,7 @@ async function signIn() {
   state.headers = new Headers({ cookie: cookie!.split(";")[0], origin: "http://localhost:3000" });
 }
 async function snapshot(budgetOnly = false) {
-  const tables = budgetOnly ? ['folder', 'envelope', 'card'] : ['folder', 'envelope', 'card', 'user', 'session', 'account', 'verification', 'rate_limit'];
+  const tables = budgetOnly ? ['folder', 'envelope', 'card', 'run', 'run_row'] : ['folder', 'envelope', 'card', 'run', 'run_row', 'user', 'session', 'account', 'verification', 'rate_limit'];
   return Promise.all(tables.map(async (name) => (await pool.query(`select * from "${name}" order by id`)).rows));
 }
 async function unchanged(action: () => Promise<unknown>, expected: unknown, budgetOnly = false) {
@@ -164,6 +164,28 @@ describe.sequential("authenticated settings operations", () => {
     expect(await deleteCard(card.id)).toEqual({ ok: true });
     expect((await getBudgetTree())!.folders.some((row) => row.id === food.id)).toBe(false);
     expect((await getBudgetTree())!.envelopes).toEqual([]); expect(await getCards()).toEqual([]);
+  });
+
+  it("refuses deleting a category used by a run row without changing any table", async () => {
+    await signIn(); const { groceries, card } = await seed();
+    await database.insert(schema.run).values({ id: "run", cardId: card.id, balanceCents: 124018 });
+    await database.insert(schema.runRow).values({ id: "row", runId: "run", position: 1, date: "2026-11-14", description: "Synthetic groceries", amountCents: 6420, envelopeId: groceries.id });
+    await unchanged(() => deleteEnvelope(groceries.id), { error: "This category is used in a card's latest run and can't be deleted." });
+  });
+
+  it("deleting a card cascades to its run and rows while preserving another card's run", async () => {
+    await signIn(); const { card } = await seed();
+    await addCard({ name: "Other", format: "chase" });
+    const other = (await getCards())!.find((row) => row.id !== card.id)!;
+    await database.insert(schema.run).values([{ id: "run", cardId: card.id, balanceCents: 6420 }, { id: "other-run", cardId: other.id, balanceCents: 1200 }]);
+    await database.insert(schema.runRow).values([
+      { id: "row", runId: "run", position: 1, date: "2026-11-14", description: "Synthetic groceries", amountCents: 6420 },
+      { id: "other-row", runId: "other-run", position: 1, date: "2026-11-15", description: "Synthetic merchant", amountCents: 1200 },
+    ]);
+    expect(await deleteCard(card.id)).toEqual({ ok: true });
+    expect((await getCards())!.map((row) => row.id)).toEqual([other.id]);
+    expect((await database.select().from(schema.run)).map((row) => row.id)).toEqual(["other-run"]);
+    expect((await database.select().from(schema.runRow)).map((row) => row.id)).toEqual(["other-row"]);
   });
 
   it("serializes opposing concurrent moves so they cannot form a cycle", async () => {
