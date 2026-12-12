@@ -193,6 +193,39 @@ export async function setRowEnvelope(cardId: string, rowId: string, envelopeId: 
   }
 }
 
+export async function setRowsEnvelope(cardId: string, rowIds: string[], envelopeId: string): Promise<ReconcileResult> {
+  if (!await getSettingsSession()) return null;
+  const notFound = { error: { kind: "not_found" } } as const;
+  if (typeof cardId !== "string" || !Array.isArray(rowIds) || typeof envelopeId !== "string") return notFound;
+  const ids = [...new Set(rowIds)];
+  if (!ids.length || ids.some((id) => typeof id !== "string")) return notFound;
+
+  try {
+    return await getDatabase().transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(169883, 2)`);
+      const [latest] = await tx.select({ id: run.id }).from(run).where(eq(run.cardId, cardId));
+      if (!latest) return notFound;
+      const [category] = await tx.select({ id: envelope.id }).from(envelope).where(eq(envelope.id, envelopeId));
+      if (!category) return notFound;
+
+      // Bind the selection as one array parameter, even for a full run.
+      const selected = and(
+        eq(runRow.runId, latest.id),
+        eq(runRow.open, true),
+        sql`${runRow.id} = any(${sql.param(ids)}::text[])`,
+      );
+      const matches = await tx.select({ id: runRow.id }).from(runRow).where(selected);
+      if (matches.length !== ids.length) return notFound;
+
+      await tx.update(runRow).set({ envelopeId }).where(selected);
+      await tx.update(run).set({ doneAt: null }).where(eq(run.id, latest.id));
+      return { ok: true };
+    });
+  } catch {
+    throw new Error("Unable to save this category.");
+  }
+}
+
 export async function markRunDone(cardId: string, expectedRunId: string): Promise<ReconcileResult> {
   if (!await getSettingsSession()) return null;
   if (typeof cardId !== "string") return { error: { kind: "not_found" } };

@@ -15,7 +15,7 @@ vi.mock("./auth", () => ({ getAuth: () => state.auth, getSettingsAuth: () => sta
 vi.mock("./env", () => ({ getServerConfig: () => state.config }));
 vi.mock("next/headers", () => ({ headers: async () => state.headers }));
 import { addCard, getCards } from "./budget-operations";
-import { getCardsHome, getCategorize, getSplit, getReconcile, loadRun, markRunDone, setRowEnvelope, setRowOpen, updateRunBalance } from "./run-operations";
+import { getCardsHome, getCategorize, getSplit, getReconcile, loadRun, markRunDone, setRowEnvelope, setRowOpen, setRowsEnvelope, updateRunBalance } from "./run-operations";
 import { amex } from "../lib/transformers/amex";
 import { chase } from "../lib/transformers/chase";
 
@@ -292,6 +292,44 @@ describe.sequential("authenticated run operations", () => {
     expect(await runSnapshot()).toEqual(replaced);
   });
 
+  it("sets an envelope on exactly the selected open rows and rejects an invalid bulk selection atomically", async () => {
+    await signIn();
+    const { amexCard, chaseCard } = await seedCards();
+    await database.insert(schema.envelope).values([
+      { id: "dining", name: "Dining" },
+      { id: "groceries", name: "Groceries" },
+    ]);
+    await loadRun(amexCard.id, upload("amex-platinum"));
+    await loadRun(chaseCard.id, upload("chase"));
+    const current = await getReconcile(amexCard.id);
+    const other = await getReconcile(chaseCard.id);
+    if (current?.kind !== "run" || other?.kind !== "run") throw new Error("Expected runs");
+    const [first, second, third, unselected, closed] = current.rows;
+    for (const row of [first, second, third, unselected]) await setRowOpen(amexCard.id, row.id, true);
+    await setRowOpen(chaseCard.id, other.rows[0].id, true);
+    await setRowEnvelope(amexCard.id, first.id, "dining");
+    await setRowEnvelope(amexCard.id, unselected.id, "dining");
+
+    const before = await runSnapshot();
+    const selected = [first.id, second.id, third.id];
+    const invalidSelections = [
+      { rowIds: [second.id, closed.id], envelopeId: "groceries" },
+      { rowIds: [second.id, other.rows[0].id], envelopeId: "groceries" },
+      { rowIds: [second.id, "unknown-row"], envelopeId: "groceries" },
+      { rowIds: selected, envelopeId: "unknown-envelope" },
+      { rowIds: [], envelopeId: "groceries" },
+    ];
+    for (const { rowIds, envelopeId } of invalidSelections) {
+      expect(await setRowsEnvelope(amexCard.id, rowIds, envelopeId)).toEqual({ error: { kind: "not_found" } });
+      expect(await runSnapshot()).toEqual(before);
+    }
+
+    expect(await setRowsEnvelope(amexCard.id, selected, "groceries")).toEqual({ ok: true });
+    const saved = await runSnapshot();
+    expect(saved.runs).toEqual(before.runs);
+    expect(saved.rows).toEqual(before.rows.map((row) => selected.includes(row.id) ? { ...row, envelope_id: "groceries" } : row));
+  });
+
   it("reads ordered open rows and category paths, with exact nonzero split sums in tree order", async () => {
     await signIn(); const { amexCard } = await seedCards();
     await database.insert(schema.folder).values([{ id: "food", name: "Food" }, { id: "archive", name: "Archive", parentFolderId: "food" }]);
@@ -391,7 +429,7 @@ describe.sequential("authenticated run operations", () => {
     expect(await runSnapshot()).toEqual(replacement);
   });
 
-  it.each(["category", "tick", "balance"])("clears completion after a successful %s call, including an unchanged value", async (operation) => {
+  it.each(["category", "bulk category", "tick", "balance"])("clears completion after a successful %s call, including an unchanged value", async (operation) => {
     await signIn(); const { amexCard } = await seedCards();
     await database.insert(schema.envelope).values({ id: "example-category", name: "Example category" });
     await loadRun(amexCard.id, upload("amex-platinum"));
@@ -406,6 +444,7 @@ describe.sequential("authenticated run operations", () => {
     expect((await getCardsHome())![0].run!.step).toBe("Done");
     const before = await runSnapshot();
     const result = operation === "category" ? await setRowEnvelope(amexCard.id, row.id, "example-category")
+      : operation === "bulk category" ? await setRowsEnvelope(amexCard.id, [row.id], "example-category")
       : operation === "tick" ? await setRowOpen(amexCard.id, row.id, true)
       : await updateRunBalance(amexCard.id, balance, loaded.run.id);
     expect(result).toEqual({ ok: true });
@@ -430,6 +469,7 @@ describe.sequential("authenticated run operations", () => {
     expect(await getCategorize(amexCard.id)).toBeNull();
     expect(await getSplit(amexCard.id)).toBeNull();
     expect(await setRowEnvelope(amexCard.id, loaded.rows[0].id, "example-category")).toBeNull();
+    expect(await setRowsEnvelope(amexCard.id, [loaded.rows[0].id], "example-category")).toBeNull();
     expect(await markRunDone(amexCard.id, loaded.run.id)).toBeNull();
     expect(await runSnapshot()).toEqual(before);
   });
