@@ -4,10 +4,12 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { card, envelope, folder, run, runRow } from "../db/budget-schema";
+import { ROWS_PER_BULK_BATCH, type BulkCategorySelection } from "../lib/bulk-category-selection";
 import { budgetTree, compareNames, envelopePath, folderPath } from "../lib/budget-tree";
 import { amex } from "../lib/transformers/amex";
 import { chase } from "../lib/transformers/chase";
 import { parseCents, type TransformResult } from "../lib/transformers/shared";
+import { fileTooLarge } from "../lib/upload-limit";
 import { getDatabase } from "./database";
 import { getSettingsSession } from "./session";
 
@@ -33,6 +35,7 @@ export async function loadRun(cardId: string, formData: FormData): Promise<LoadR
   if (balanceCents === null) return { error: { kind: "balance_error" } };
   const file = formData.get("file");
   if (!(file instanceof File)) return { error: { kind: "columns_mismatch" } };
+  if (fileTooLarge(file.size)) throw new Error("Unable to load this export.");
   // Neither file names nor unneeded CSV columns enter the persistence boundary.
   const csv = await file.text();
   try {
@@ -193,10 +196,17 @@ export async function setRowEnvelope(cardId: string, rowId: string, envelopeId: 
   }
 }
 
-export async function setRowsEnvelope(cardId: string, rowIds: string[], envelopeId: string): Promise<ReconcileResult> {
+export async function setRowsEnvelope(cardId: string, selection: string[] | BulkCategorySelection, envelopeId: string): Promise<ReconcileResult> {
   if (!await getSettingsSession()) return null;
   const notFound = { error: { kind: "not_found" } } as const;
-  if (typeof cardId !== "string" || !Array.isArray(rowIds) || typeof envelopeId !== "string") return notFound;
+  if (typeof cardId !== "string" || typeof envelopeId !== "string") return notFound;
+  let rowIds: string[];
+  if (Array.isArray(selection)) rowIds = selection;
+  else {
+    const batches = selection?.batches;
+    if (!Array.isArray(batches) || batches.some((batch) => !Array.isArray(batch?.rowIds) || batch.rowIds.length > ROWS_PER_BULK_BATCH)) return notFound;
+    rowIds = batches.flatMap((batch) => batch.rowIds);
+  }
   const ids = [...new Set(rowIds)];
   if (!ids.length || ids.some((id) => typeof id !== "string")) return notFound;
 

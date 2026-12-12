@@ -4,13 +4,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const navigation = vi.hoisted(() => ({ refresh: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => navigation }));
-vi.mock("@/server/run-operations", () => ({ setRowEnvelope: vi.fn() }));
-import { setRowEnvelope } from "@/server/run-operations";
+vi.mock("@/server/run-operations", () => ({ setRowEnvelope: vi.fn(), setRowsEnvelope: vi.fn() }));
+import { setRowEnvelope, setRowsEnvelope } from "@/server/run-operations";
 import { Categorize } from "./categorize-view";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let container: HTMLDivElement, root: Root;
-const bulkFetch = vi.fn<typeof fetch>();
 const bulkFailureText = "Couldn't save the category for these rows. Nothing was changed.";
 const props = (): ComponentProps<typeof Categorize> => ({
   card: { id: "example-card", name: "Example Amex", format: "amex" },
@@ -34,25 +33,19 @@ const fourRows = (): ComponentProps<typeof Categorize> => {
   return data;
 };
 beforeEach(() => {
-  navigation.refresh.mockReset(); vi.mocked(setRowEnvelope).mockReset().mockResolvedValue({ ok: true });
-  bulkFetch.mockReset().mockResolvedValue(new Response(null, { status: 204 }));
-  vi.stubGlobal("fetch", bulkFetch);
+  navigation.refresh.mockReset();
+  vi.mocked(setRowEnvelope).mockReset().mockResolvedValue({ ok: true });
+  vi.mocked(setRowsEnvelope).mockReset().mockResolvedValue({ ok: true });
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
 });
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
-  vi.unstubAllGlobals();
 });
 const button = (text: string) => [...container.querySelectorAll("button")].find((item) => item.textContent === text)!;
 const picker = (description: string) => container.querySelector<HTMLButtonElement>(`button[aria-label^="Category for ${description}:"]`)!;
 const bulkPicker = () => container.querySelector<HTMLButtonElement>('button[aria-controls="bulk-category-picker"]');
 const boxes = () => [...container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
-function bulkRequest(rowIds: string[], envelopeId: string) {
-  return ["/cards/example-card/categorize/bulk-category", {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ rowIds, envelopeId }),
-  }] as const;
-}
 async function click(element: HTMLElement) { await act(async () => element.click()); }
 async function search(value: string) {
   const input = container.querySelector<HTMLInputElement>('input[type="search"]')!;
@@ -217,13 +210,13 @@ describe("mounted Categorize interactions", () => {
     expect(boxes().every((box) => !box.checked)).toBe(true);
     expect(all.indeterminate).toBe(false);
     expect(bulkPicker()).toBeNull();
-    expect(bulkFetch).not.toHaveBeenCalled();
+    expect(setRowsEnvelope).not.toHaveBeenCalled();
     expect(setRowEnvelope).not.toHaveBeenCalled();
   });
 
   it("saves three selected rows together and updates their categories, count and Split link", async () => {
-    let finish!: (value: Response) => void;
-    bulkFetch.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    let finish!: (value: Awaited<ReturnType<typeof setRowsEnvelope>>) => void;
+    vi.mocked(setRowsEnvelope).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
     await act(async () => root.render(<Categorize {...fourRows()} />));
     for (const box of boxes().slice(1, 4)) await click(box);
     expect(container.textContent).toContain("Set their category");
@@ -237,7 +230,7 @@ describe("mounted Categorize interactions", () => {
     expect(button("Food › Dining")).toBeUndefined();
     await click(button("Food › Groceries"));
 
-    expect(bulkFetch).toHaveBeenCalledExactlyOnceWith(...bulkRequest(["row-a", "row-b", "row-c"], "groceries"));
+    expect(setRowsEnvelope).toHaveBeenCalledExactlyOnceWith("example-card", { batches: [{ rowIds: ["row-a", "row-b", "row-c"] }] }, "groceries");
     expect(setRowEnvelope).not.toHaveBeenCalled();
     expect(boxes().every((box) => box.disabled)).toBe(true);
     expect(["Example market", "Example refund", "Example debit", "Example credit"].every((description) => picker(description).disabled)).toBe(true);
@@ -247,7 +240,7 @@ describe("mounted Categorize interactions", () => {
     expect(button("Continue to split").disabled).toBe(true);
     expect(container.textContent).toContain("2 of 4 open rows categorized");
 
-    await act(async () => finish(new Response(null, { status: 204 })));
+    await act(async () => finish({ ok: true }));
     expect(["Example market", "Example refund", "Example debit"].map((description) => picker(description).textContent)).toEqual(Array(3).fill("Food › Groceries"));
     expect(picker("Example credit").textContent).toBe("Allowance");
     expect(container.textContent).toContain("4 of 4 open rows categorized");
@@ -257,8 +250,8 @@ describe("mounted Categorize interactions", () => {
   });
 
   it.each(["not found", "throws"])("keeps the bulk selection and categories when the save %s, then retries", async (failure) => {
-    if (failure === "not found") bulkFetch.mockResolvedValueOnce(new Response(null, { status: 404 }));
-    else bulkFetch.mockRejectedValueOnce(new Error("Synthetic failure"));
+    if (failure === "not found") vi.mocked(setRowsEnvelope).mockResolvedValueOnce({ error: { kind: "not_found" } });
+    else vi.mocked(setRowsEnvelope).mockRejectedValueOnce(new Error("Synthetic failure"));
     await act(async () => root.render(<Categorize {...fourRows()} />));
     await click(boxes()[1]);
     await click(boxes()[2]);
@@ -273,16 +266,16 @@ describe("mounted Categorize interactions", () => {
     expect(navigation.refresh).not.toHaveBeenCalled();
 
     await click(button("Food › Groceries"));
-    expect(bulkFetch.mock.calls).toEqual([
-      bulkRequest(["row-a", "row-b"], "groceries"),
-      bulkRequest(["row-a", "row-b"], "groceries"),
+    expect(vi.mocked(setRowsEnvelope).mock.calls).toEqual([
+      ["example-card", { batches: [{ rowIds: ["row-a", "row-b"] }] }, "groceries"],
+      ["example-card", { batches: [{ rowIds: ["row-a", "row-b"] }] }, "groceries"],
     ]);
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(bulkPicker()).toBeNull();
   });
 
   it("removes the bulk error when the user clears the selection", async () => {
-    bulkFetch.mockResolvedValueOnce(new Response(null, { status: 404 }));
+    vi.mocked(setRowsEnvelope).mockResolvedValueOnce({ error: { kind: "not_found" } });
     await act(async () => root.render(<Categorize {...props()} />));
     const [, market] = boxes();
     await click(market);
@@ -304,7 +297,7 @@ describe("mounted Categorize interactions", () => {
     await act(async () => root.render(<Categorize {...data} />));
     await click(boxes()[1]);
     await click(boxes()[3]);
-    bulkFetch.mockResolvedValueOnce(new Response(null, { status: 404 }));
+    vi.mocked(setRowsEnvelope).mockResolvedValueOnce({ error: { kind: "not_found" } });
     await click(bulkPicker()!);
     await click(button("Food › Groceries"));
     expect(container.querySelector('[role="alert"]')?.textContent).toBe(bulkFailureText);
@@ -312,7 +305,7 @@ describe("mounted Categorize interactions", () => {
     await click(picker("Example refund"));
     await click(button("Food › Groceries"));
     expect(setRowEnvelope).toHaveBeenCalledExactlyOnceWith("example-card", "row-b", "groceries");
-    expect(bulkFetch).toHaveBeenCalledExactlyOnceWith(...bulkRequest(["row-a", "row-c"], "groceries"));
+    expect(setRowsEnvelope).toHaveBeenCalledExactlyOnceWith("example-card", { batches: [{ rowIds: ["row-a", "row-c"] }] }, "groceries");
     expect(bulkPicker()?.disabled).toBe(true);
     expect(button("Continue to split").disabled).toBe(true);
     await act(async () => finish({ ok: true }));
