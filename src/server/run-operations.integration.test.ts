@@ -18,6 +18,8 @@ import { addCard, getCards } from "./budget-operations";
 import { getCardsHome, getCategorize, getSplit, getReconcile, loadRun, markRunDone, setRowEnvelope, setRowOpen, setRowsEnvelope, updateRunBalance } from "./run-operations";
 import { amex } from "../lib/transformers/amex";
 import { chase } from "../lib/transformers/chase";
+import { bulkCategorySelection } from "../lib/bulk-category-selection";
+import { MAX_EXPORT_BYTES } from "../lib/upload-limit";
 
 const databaseUrl = localTestDatabaseUrl(process.env.TEST_DATABASE_URL);
 const pool = new Pool({ connectionString: databaseUrl });
@@ -128,6 +130,18 @@ describe.sequential("authenticated run operations", () => {
     try {
       await expect(loadRun(amexCard.id, upload("amex-platinum"))).rejects.toThrow(/^Unable to load this export\.$/);
     } finally { spy.mockRestore(); }
+  });
+
+  it("keeps the Upload file limit when a Server Action body can carry more", async () => {
+    await signIn(); const { amexCard } = await seedCards();
+    expect(await loadRun(amexCard.id, upload("amex-platinum"))).toEqual({ ok: true });
+    const before = await runSnapshot();
+    const csv = "Date,Description,Amount\n01/01/2000,Example,0".padEnd(MAX_EXPORT_BYTES + 1);
+    const form = new FormData();
+    form.set("balance", "0");
+    form.set("file", new File([csv], "example.csv"));
+    await expect(loadRun(amexCard.id, form)).rejects.toThrow(/^Unable to load this export\.$/);
+    expect(await runSnapshot()).toEqual(before);
   });
 
   it("serializes concurrent replacements without combining files", async () => {
@@ -320,11 +334,15 @@ describe.sequential("authenticated run operations", () => {
       { rowIds: [], envelopeId: "groceries" },
     ];
     for (const { rowIds, envelopeId } of invalidSelections) {
-      expect(await setRowsEnvelope(amexCard.id, rowIds, envelopeId)).toEqual({ error: { kind: "not_found" } });
+      const selection = { batches: rowIds.map((id) => ({ rowIds: [id] })) };
+      expect(await setRowsEnvelope(amexCard.id, selection, envelopeId)).toEqual({ error: { kind: "not_found" } });
       expect(await runSnapshot()).toEqual(before);
     }
+    const malformed = JSON.parse('{"batches":[{"rowIds":false}]}');
+    expect(await setRowsEnvelope(amexCard.id, malformed, "groceries")).toEqual({ error: { kind: "not_found" } });
+    expect(await runSnapshot()).toEqual(before);
 
-    expect(await setRowsEnvelope(amexCard.id, selected, "groceries")).toEqual({ ok: true });
+    expect(await setRowsEnvelope(amexCard.id, { batches: [{ rowIds: [first.id] }, { rowIds: [second.id, third.id] }] }, "groceries")).toEqual({ ok: true });
     const saved = await runSnapshot();
     expect(saved.runs).toEqual(before.runs);
     expect(saved.rows).toEqual(before.rows.map((row) => selected.includes(row.id) ? { ...row, envelope_id: "groceries" } : row));
@@ -444,7 +462,7 @@ describe.sequential("authenticated run operations", () => {
     expect((await getCardsHome())![0].run!.step).toBe("Done");
     const before = await runSnapshot();
     const result = operation === "category" ? await setRowEnvelope(amexCard.id, row.id, "example-category")
-      : operation === "bulk category" ? await setRowsEnvelope(amexCard.id, [row.id], "example-category")
+      : operation === "bulk category" ? await setRowsEnvelope(amexCard.id, bulkCategorySelection([row.id]), "example-category")
       : operation === "tick" ? await setRowOpen(amexCard.id, row.id, true)
       : await updateRunBalance(amexCard.id, balance, loaded.run.id);
     expect(result).toEqual({ ok: true });
@@ -469,7 +487,7 @@ describe.sequential("authenticated run operations", () => {
     expect(await getCategorize(amexCard.id)).toBeNull();
     expect(await getSplit(amexCard.id)).toBeNull();
     expect(await setRowEnvelope(amexCard.id, loaded.rows[0].id, "example-category")).toBeNull();
-    expect(await setRowsEnvelope(amexCard.id, [loaded.rows[0].id], "example-category")).toBeNull();
+    expect(await setRowsEnvelope(amexCard.id, bulkCategorySelection([loaded.rows[0].id]), "example-category")).toBeNull();
     expect(await markRunDone(amexCard.id, loaded.run.id)).toBeNull();
     expect(await runSnapshot()).toEqual(before);
   });

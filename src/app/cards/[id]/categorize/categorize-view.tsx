@@ -3,9 +3,10 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
+import { bulkCategorySelection } from "@/lib/bulk-category-selection";
 import { money, transactionDate } from "@/lib/run-format";
 import { caseFold } from "@/lib/case-fold";
-import { setRowEnvelope, type getCategorize } from "@/server/run-operations";
+import { setRowEnvelope, setRowsEnvelope, type getCategorize } from "@/server/run-operations";
 import { alertStyle, fieldStyle, primaryButton, secondaryButton } from "../../../settings/form-styles";
 
 type Snapshot = Extract<NonNullable<Awaited<ReturnType<typeof getCategorize>>>, { kind: "run" }>;
@@ -94,21 +95,14 @@ export function Categorize({ card, rows: initialRows, categories }: Props) {
     setPending(true);
     if (rowId !== undefined) setFailure(undefined);
     try {
-      if (rowId === undefined) {
-        const response = await fetch(`${base}/categorize/bulk-category`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ rowIds: [...ids], envelopeId }),
-        });
-        if (!response.ok) throw new Error("Save failed");
-        clearSelection();
-      } else {
-        const result = await setRowEnvelope(card.id, rowId, envelopeId);
-        if (!result || "error" in result) {
-          router.refresh();
-          throw new Error("Save failed");
-        }
+      const result = rowId === undefined
+        ? await setRowsEnvelope(card.id, bulkCategorySelection([...ids]), envelopeId)
+        : await setRowEnvelope(card.id, rowId, envelopeId);
+      if (!result || "error" in result) {
+        if (rowId !== undefined) router.refresh();
+        throw new Error("Save failed");
       }
+      if (rowId === undefined) clearSelection();
       setRows((current) => current.map((row) => ids.has(row.id) ? { ...row, envelopeId } : row));
       setOpened(null);
       setFailure(undefined);
