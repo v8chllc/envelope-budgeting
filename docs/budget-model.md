@@ -85,6 +85,15 @@ choice saves immediately. The searchable picker matches the category path
 case-insensitively, with top-level categories first and no group heading;
 folder-path groups follow Settings tree order, including parents before children.
 
+Bulk assignment by hand is supported on Categorize. Ticks apply only to the
+current page and clear on reload. The header checkbox selects all open rows in
+the run. One choice in the bulk bar sets or replaces the category on every
+selected row in one transaction. The operation checks that the category exists
+and every selected row is open in the card's current run before writing. If any
+check fails, it saves nothing and leaves the rows ticked for retry. A successful
+save clears `done_at` even when the categories already match, and clears the
+ticks. The user chooses the category for each assignment.
+
 Split shows the current balance and sums only open rows per category, omitting
 zero sums. Categories follow Settings tree order, with folders before categories
 at each level and case-insensitive alphabetical order. Total is the sum of the

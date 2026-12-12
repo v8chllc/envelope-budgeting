@@ -4,8 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const navigation = vi.hoisted(() => ({ refresh: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => navigation }));
-vi.mock("@/server/run-operations", () => ({ setRowEnvelope: vi.fn() }));
-import { setRowEnvelope } from "@/server/run-operations";
+vi.mock("@/server/run-operations", () => ({ setRowEnvelope: vi.fn(), setRowsEnvelope: vi.fn() }));
+import { setRowEnvelope, setRowsEnvelope } from "@/server/run-operations";
 import { Categorize } from "./categorize-view";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -23,13 +23,24 @@ const props = (): ComponentProps<typeof Categorize> => ({
     { id: "archive", path: "Food › Archive › Other", folderId: "archive", group: "Food › Archive" },
   ],
 });
+const fourRows = (): ComponentProps<typeof Categorize> => {
+  const data = props();
+  data.rows.push(
+    { ...data.rows[1], id: "row-c", position: 3, description: "Example debit", envelopeId: null },
+    { ...data.rows[1], id: "row-d", position: 4, description: "Example credit", envelopeId: "root" },
+  );
+  return data;
+};
 beforeEach(() => {
   navigation.refresh.mockReset(); vi.mocked(setRowEnvelope).mockReset().mockResolvedValue({ ok: true });
+  vi.mocked(setRowsEnvelope).mockReset().mockResolvedValue({ ok: true });
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
 });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); });
 const button = (text: string) => [...container.querySelectorAll("button")].find((item) => item.textContent === text)!;
 const picker = (description: string) => container.querySelector<HTMLButtonElement>(`button[aria-label^="Category for ${description}:"]`)!;
+const bulkPicker = () => container.querySelector<HTMLButtonElement>('button[aria-controls="bulk-category-picker"]');
+const boxes = () => [...container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
 async function click(element: HTMLElement) { await act(async () => element.click()); }
 async function search(value: string) {
   const input = container.querySelector<HTMLInputElement>('input[type="search"]')!;
@@ -160,6 +171,144 @@ describe("mounted Categorize interactions", () => {
     await click(picker("Example refund")); await click(button("Food › Groceries"));
     expect(picker("Example refund").textContent).toBe("Food › Dining");
     expect(container.querySelector('[role="alert"]')).toBeTruthy();
+    expect(container.querySelector('a[href="/cards/example-card/split"]')).toBeTruthy();
+  });
+
+  it("selects open rows, toggles all from a partial selection and clears the bar", async () => {
+    await act(async () => root.render(<Categorize {...fourRows()} />));
+    const [all, market, refund, debit, credit] = boxes();
+    expect(boxes().map((box) => box.getAttribute("aria-label"))).toEqual([
+      "Select all rows", "Select Example market", "Select Example refund", "Select Example debit", "Select Example credit",
+    ]);
+    expect(boxes().every((box) => !box.checked)).toBe(true);
+    expect(all.indeterminate).toBe(false);
+    expect(bulkPicker()).toBeNull();
+
+    await click(market);
+    expect(container.textContent).toContain("1 row selected");
+    expect(market.closest("tr")?.classList.contains("bg-indigo-50")).toBe(true);
+    expect(all.checked).toBe(false);
+    expect(all.indeterminate).toBe(true);
+    await click(refund);
+    expect(container.textContent).toContain("2 rows selected");
+
+    await click(all);
+    expect([all, market, refund, debit, credit].every((box) => box.checked)).toBe(true);
+    expect(all.indeterminate).toBe(false);
+    expect(container.textContent).toContain("4 rows selected");
+    await click(all);
+    expect(boxes().every((box) => !box.checked)).toBe(true);
+    expect(bulkPicker()).toBeNull();
+
+    await click(debit);
+    await click(button("Clear selection"));
+    expect(boxes().every((box) => !box.checked)).toBe(true);
+    expect(all.indeterminate).toBe(false);
+    expect(bulkPicker()).toBeNull();
+    expect(setRowsEnvelope).not.toHaveBeenCalled();
+    expect(setRowEnvelope).not.toHaveBeenCalled();
+  });
+
+  it("saves three selected rows together and updates their categories, count and Split link", async () => {
+    let finish!: (value: Awaited<ReturnType<typeof setRowsEnvelope>>) => void;
+    vi.mocked(setRowsEnvelope).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    await act(async () => root.render(<Categorize {...fourRows()} />));
+    for (const box of boxes().slice(1, 4)) await click(box);
+    expect(container.textContent).toContain("Set their category");
+    expect(bulkPicker()?.textContent).toContain("Choose a category");
+    await click(bulkPicker()!);
+    expect(container.querySelector('label[for="bulk-category-picker-search"]')?.textContent).toBe("Search categories");
+    expect([...container.querySelectorAll("#bulk-category-picker section")].map((el) => el.getAttribute("aria-label"))).toEqual([
+      "Top-level categories", "Food", "Food › Archive",
+    ]);
+    await search("fOoD › gRo");
+    expect(button("Food › Dining")).toBeUndefined();
+    await click(button("Food › Groceries"));
+
+    expect(setRowsEnvelope).toHaveBeenCalledExactlyOnceWith("example-card", ["row-a", "row-b", "row-c"], "groceries");
+    expect(setRowEnvelope).not.toHaveBeenCalled();
+    expect(boxes().every((box) => box.disabled)).toBe(true);
+    expect(["Example market", "Example refund", "Example debit", "Example credit"].every((description) => picker(description).disabled)).toBe(true);
+    expect(bulkPicker()?.disabled).toBe(true);
+    expect(button("Clear selection").disabled).toBe(true);
+    expect(button("Food › Groceries").disabled).toBe(true);
+    expect(button("Continue to split").disabled).toBe(true);
+    expect(container.textContent).toContain("2 of 4 open rows categorized");
+
+    await act(async () => finish({ ok: true }));
+    expect(["Example market", "Example refund", "Example debit"].map((description) => picker(description).textContent)).toEqual(Array(3).fill("Food › Groceries"));
+    expect(picker("Example credit").textContent).toBe("Allowance");
+    expect(container.textContent).toContain("4 of 4 open rows categorized");
+    expect(boxes().every((box) => !box.checked && !box.disabled)).toBe(true);
+    expect(bulkPicker()).toBeNull();
+    expect(container.querySelector('a[href="/cards/example-card/split"]')?.textContent).toBe("Continue to split");
+  });
+
+  it.each(["not found", "throws"])("keeps the bulk selection and categories when the save %s, then retries", async (failure) => {
+    const mock = vi.mocked(setRowsEnvelope);
+    if (failure === "not found") mock.mockResolvedValueOnce({ error: { kind: "not_found" } });
+    else mock.mockRejectedValueOnce(new Error("Synthetic failure"));
+    await act(async () => root.render(<Categorize {...fourRows()} />));
+    await click(boxes()[1]);
+    await click(boxes()[2]);
+    await click(bulkPicker()!);
+    await click(button("Food › Groceries"));
+
+    expect(boxes().map((box) => box.checked)).toEqual([false, true, true, false, false]);
+    expect(picker("Example market").textContent).toBe("Allowance");
+    expect(picker("Example refund").textContent).toBe("Choose a category");
+    expect(container.textContent).toContain("2 of 4 open rows categorized");
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe("Couldn't save the category for these rows. Nothing was changed.");
+    expect(navigation.refresh).not.toHaveBeenCalled();
+
+    await click(button("Food › Groceries"));
+    expect(mock.mock.calls).toEqual([
+      ["example-card", ["row-a", "row-b"], "groceries"],
+      ["example-card", ["row-a", "row-b"], "groceries"],
+    ]);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(bulkPicker()).toBeNull();
+  });
+
+  it("removes the bulk error when the user clears the selection", async () => {
+    vi.mocked(setRowsEnvelope).mockResolvedValueOnce({ error: { kind: "not_found" } });
+    await act(async () => root.render(<Categorize {...props()} />));
+    const [, market] = boxes();
+    await click(market);
+    await click(bulkPicker()!);
+    await click(button("Food › Groceries"));
+    expect(container.querySelector('[role="alert"]')).toBeTruthy();
+    await click(button("Clear selection"));
+    await click(market);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(bulkPicker()?.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("saves one row while preserving selection on other rows through refresh", async () => {
+    const data = fourRows();
+    data.rows[1].envelopeId = "dining";
+    data.rows[2].envelopeId = "dining";
+    let finish!: (value: Awaited<ReturnType<typeof setRowEnvelope>>) => void;
+    vi.mocked(setRowEnvelope).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    await act(async () => root.render(<Categorize {...data} />));
+    await click(boxes()[1]);
+    await click(boxes()[3]);
+    expect(container.querySelector('a[href="/cards/example-card/split"]')).toBeTruthy();
+    await click(picker("Example refund"));
+    await click(button("Food › Groceries"));
+    expect(setRowEnvelope).toHaveBeenCalledExactlyOnceWith("example-card", "row-b", "groceries");
+    expect(setRowsEnvelope).not.toHaveBeenCalled();
+    expect(bulkPicker()?.disabled).toBe(true);
+    expect(button("Continue to split").disabled).toBe(true);
+    await act(async () => finish({ ok: true }));
+    expect(picker("Example refund").textContent).toBe("Food › Groceries");
+
+    const refreshed = { ...data, rows: data.rows.map((row) => row.id === "row-b" ? { ...row, envelopeId: "groceries" } : row) };
+    await act(async () => root.render(<Categorize {...refreshed} />));
+    expect(boxes().map((box) => box.checked)).toEqual([false, true, false, true, false]);
+    expect(boxes()[0].indeterminate).toBe(true);
+    expect(container.textContent).toContain("2 rows selected");
+    expect(bulkPicker()?.disabled).toBe(false);
     expect(container.querySelector('a[href="/cards/example-card/split"]')).toBeTruthy();
   });
 });

@@ -258,15 +258,20 @@ Date,Description,Amount
    categorize**, which opens `/cards/<card id>/categorize`. Cards home now
    offers **Continue** to the same page.
 2. Compare the screen with Figma **4 Categorize**: the stepper, heading,
-   **0 of 4 open rows categorized**, Date/Description/Amount/Category table,
+   **0 of 4 open rows categorized**, selection checkboxes, Date/Description/Amount/Category table,
    signed amounts, footnote and disabled **Continue to split**. Example excluded
    is absent. The rows are newest first, with Example debit before Example
    credit on their shared date.
 3. Open **Choose a category**. Check **Search categories**, top-level Allowance
    without a heading, and the Food group. Search `fOoD` and check the matching
-   paths. Assign Example allowance to Allowance, Example refund to Food › Dining,
-   and Example debit and Example credit to Food › Zero. Each choice updates its
-   row and the count immediately. Reload to confirm saved choices. At **4 of 4**,
+   paths. Assign Example allowance to Allowance and Example refund to Food › Dining.
+   Tick Example debit and Example credit. Both rows are tinted, the header is
+   partially checked, and the bar shows **2 rows selected**. Open **Choose a
+   category** in the bar and check its search and folder groups. Compare the
+   selection and open picker with Figma frames **4a Categorize: bulk edit, rows
+   selected** and **4b Categorize: bulk edit, picker open**. Pick Food › Zero
+   in the bar. Both rows update, the ticks clear, and the bar hides. Reload to
+   confirm the saved categories. At **4 of 4**,
    **Continue to split** links to `/cards/<card id>/split`. **Back to reconcile**
    returns to Reconcile without losing categories.
 4. Open Split and compare it with Figma **5 Split**: stepper, heading, pinned
