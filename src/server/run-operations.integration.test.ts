@@ -598,3 +598,63 @@ it("remembers distinct stored descriptions atomically and reapplies them on a ne
   expect(await setRowEnvelope(amexCard.id, row.id, "a", true)).toEqual({ ok: true });
   expect((await database.select().from(schema.payeeMapping)).find((mapping) => mapping.text === "Blue Bird")?.envelopeId).toBe("a");
 });
+
+it("keeps import assignments through reconcile and computes Split without closed rows", async () => {
+  await signIn();
+  const { amexCard } = await seedCards();
+  await database.insert(schema.envelope).values([{ id: "groceries", name: "Example groceries" }, { id: "dining", name: "Example dining" }]);
+  await database.insert(schema.payeeMapping).values([{ id: "mapping", text: "Example shop", envelopeId: "groceries" }]);
+  await database.insert(schema.transactionNote).values([{ id: "note", text: "Example shop", amountCents: 2000, date: "2026-11-14", envelopeId: "dining" }]);
+  const form = new FormData();
+  form.set("balance", "30");
+  form.set("file", new File(["Date,Description,Amount,Card Member\n11/13/2026,Example shop,10,FAKE_MEMBER\n11/14/2026,Example shop,20,FAKE_MEMBER\n11/15/2026,Example shop,99,FAKE_MEMBER"], "synthetic.csv"));
+  expect(await loadRun(amexCard.id, form)).toEqual({ ok: true });
+  const loaded = await getReconcile(amexCard.id);
+  if (loaded?.kind !== "run") throw new Error("Expected run");
+  expect(loaded.rows.every((row) => !row.open && row.envelopeId !== null)).toBe(true);
+  expect((await getCardsHome())!.find((card) => card.id === amexCard.id)!.run).toMatchObject({
+    balanceCents: 3000, openTotalCents: 0, differenceCents: 3000, step: "Reconcile",
+  });
+  for (const row of loaded.rows.filter((row) => row.amountCents !== 9900)) {
+    expect(await setRowOpen(amexCard.id, row.id, true)).toEqual({ ok: true });
+  }
+  const categorized = await getCategorize(amexCard.id);
+  if (categorized?.kind !== "run") throw new Error("Expected category snapshot");
+  expect(categorized.run).toMatchObject({ openTotalCents: 3000, differenceCents: 0, step: "Split ready" });
+  expect(categorized.rows.map((row) => row.categorySource)).toEqual(["note", "mapping"]);
+  const split = await getSplit(amexCard.id);
+  if (split?.kind !== "run") throw new Error("Expected split snapshot");
+  expect(split.categories.map(({ id, amountCents }) => [id, amountCents])).toEqual([["dining", 2000], ["groceries", 1000]]);
+  expect(split.totalCents).toBe(3000);
+  const before = await runSnapshot();
+  expect(JSON.stringify(before)).not.toContain("FAKE_MEMBER");
+  form.set("file", new File(["Date,Description,Amount\n02/30/2026,Example shop,10"], "invalid.csv"));
+  expect(await loadRun(amexCard.id, form)).toEqual({ error: { kind: "bad_row", row: 1 } });
+  expect(await runSnapshot()).toEqual(before);
+});
+
+it("rolls back manual assignments if a remembered mapping cannot be stored", async () => {
+  await signIn();
+  const { amexCard } = await seedCards();
+  await database.insert(schema.envelope).values({ id: "category", name: "Example category" });
+  const form = new FormData();
+  form.set("balance", "30");
+  form.set("file", new File(["Date,Description,Amount\n11/13/2026,Example pass,10\n11/14/2026,Example refused,20"], "synthetic.csv"));
+  expect(await loadRun(amexCard.id, form)).toEqual({ ok: true });
+  const rows = (await database.select().from(schema.runRow)).sort((a, b) => a.position - b.position);
+  for (const row of rows) await setRowOpen(amexCard.id, row.id, true);
+  const before = await runSnapshot();
+  // Inject a failure only in the disposable test database, after the row
+  // update and (in bulk) the first mapping insert have been attempted.
+  await pool.query("ALTER TABLE payee_mapping ADD CONSTRAINT test_refuse_mapping CHECK (text <> 'Example refused')");
+  try {
+    await expect(setRowEnvelope(amexCard.id, rows[1].id, "category", true)).rejects.toThrow("Unable to save this category.");
+    expect(await runSnapshot()).toEqual(before);
+    expect(await database.select().from(schema.payeeMapping)).toEqual([]);
+    await expect(setRowsEnvelope(amexCard.id, rows.map((row) => row.id), "category", true)).rejects.toThrow("Unable to save this category.");
+    expect(await runSnapshot()).toEqual(before);
+    expect(await database.select().from(schema.payeeMapping)).toEqual([]);
+  } finally {
+    await pool.query("ALTER TABLE payee_mapping DROP CONSTRAINT test_refuse_mapping");
+  }
+});
