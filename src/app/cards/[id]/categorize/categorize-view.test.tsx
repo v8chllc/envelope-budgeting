@@ -14,8 +14,8 @@ const bulkFailureText = "Couldn't save the category for these rows. Nothing was 
 const props = (): ComponentProps<typeof Categorize> => ({
   card: { id: "example-card", name: "Example Amex", format: "amex" },
   rows: [
-    { id: "row-a", runId: "example-run", position: 1, date: "2026-11-14", description: "Example market", amountCents: 8412, open: true, envelopeId: "root" },
-    { id: "row-b", runId: "example-run", position: 2, date: "2026-11-13", description: "Example refund", amountCents: -2545, open: true, envelopeId: null },
+    { id: "row-a", runId: "example-run", position: 1, date: "2026-11-14", description: "Example market", amountCents: 8412, open: true, envelopeId: "root", categorySource: null },
+    { id: "row-b", runId: "example-run", position: 2, date: "2026-11-13", description: "Example refund", amountCents: -2545, open: true, envelopeId: null, categorySource: null },
   ],
   categories: [
     { id: "root", path: "Allowance", folderId: null, group: null },

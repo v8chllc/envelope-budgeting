@@ -3,9 +3,10 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
-import { card, envelope, folder, run, runRow } from "../db/budget-schema";
+import { card, envelope, folder, payeeMapping, run, runRow, transactionNote } from "../db/budget-schema";
 import { ROWS_PER_BULK_BATCH, type BulkCategorySelection } from "../lib/bulk-category-selection";
 import { budgetTree, compareNames, envelopePath, folderPath } from "../lib/budget-tree";
+import { importAssignments } from "../lib/category-matching";
 import { amex } from "../lib/transformers/amex";
 import { chase } from "../lib/transformers/chase";
 import { parseCents, type TransformResult } from "../lib/transformers/shared";
@@ -47,11 +48,12 @@ export async function loadRun(cardId: string, formData: FormData): Promise<LoadR
       if (!selectedCard) return { error: { kind: "missing_card" } };
       const converted = selectedCard.format === "amex" ? amex(csv) : chase(csv);
       if (converted.kind !== "rows") return { error: converted };
+      const assignments = importAssignments(converted.rows, await tx.select().from(payeeMapping), await tx.select().from(transactionNote));
       await tx.delete(run).where(eq(run.cardId, cardId));
       const runId = randomUUID();
       await tx.insert(run).values({ id: runId, cardId, balanceCents });
       for (const row of converted.rows) {
-        await tx.insert(runRow).values({ id: randomUUID(), runId, ...row, open: false });
+        await tx.insert(runRow).values({ id: randomUUID(), runId, ...row, ...assignments.get(row.position), open: false });
       }
       return { ok: true };
     });
@@ -186,7 +188,7 @@ export async function setRowEnvelope(cardId: string, rowId: string, envelopeId: 
       if (!latest) return { error: { kind: "not_found" } };
       const [category] = await tx.select({ id: envelope.id }).from(envelope).where(eq(envelope.id, envelopeId));
       if (!category) return { error: { kind: "not_found" } };
-      const changed = await tx.update(runRow).set({ envelopeId }).where(and(eq(runRow.id, rowId), eq(runRow.runId, latest.id), eq(runRow.open, true))).returning({ id: runRow.id });
+      const changed = await tx.update(runRow).set({ envelopeId, categorySource: null }).where(and(eq(runRow.id, rowId), eq(runRow.runId, latest.id), eq(runRow.open, true))).returning({ id: runRow.id });
       if (!changed.length) return { error: { kind: "not_found" } };
       await tx.update(run).set({ doneAt: null }).where(eq(run.id, latest.id));
       return { ok: true };
@@ -227,7 +229,7 @@ export async function setRowsEnvelope(cardId: string, selection: string[] | Bulk
       const matches = await tx.select({ id: runRow.id }).from(runRow).where(selected);
       if (matches.length !== ids.length) return notFound;
 
-      await tx.update(runRow).set({ envelopeId }).where(selected);
+      await tx.update(runRow).set({ envelopeId, categorySource: null }).where(selected);
       await tx.update(run).set({ doneAt: null }).where(eq(run.id, latest.id));
       return { ok: true };
     });

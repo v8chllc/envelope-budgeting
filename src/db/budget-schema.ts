@@ -22,6 +22,20 @@ export const envelope = pgTable("envelope", {
   check("envelope_name_valid", sql`length(btrim(${table.name})) > 0 and length(${table.name}) <= 100`),
 ]);
 
+export const payeeMapping = pgTable("payee_mapping", {
+  id: text("id").primaryKey(),
+  text: text("text").notNull(),
+  envelopeId: text("envelope_id").notNull().references(() => envelope.id, { onDelete: "restrict" }),
+});
+
+export const transactionNote = pgTable("transaction_note", {
+  id: text("id").primaryKey(),
+  text: text("text").notNull(),
+  envelopeId: text("envelope_id").notNull().references(() => envelope.id, { onDelete: "restrict" }),
+  amountCents: bigint("amount_cents", { mode: "number" }).notNull(),
+  date: date("date", { mode: "string" }).notNull(),
+});
+
 export const card = pgTable("card", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
@@ -49,6 +63,8 @@ export const runRow = pgTable("run_row", {
   amountCents: bigint("amount_cents", { mode: "number" }).notNull(),
   open: boolean("open").default(false).notNull(),
   envelopeId: text("envelope_id").references(() => envelope.id, { onDelete: "restrict" }),
+  categorySource: text("category_source", { enum: ["mapping", "note"] }),
 }, (table) => [
+  check("run_row_category_source_valid", sql`${table.categorySource} in ('mapping', 'note')`),
   uniqueIndex("run_row_position_unique").on(table.runId, table.position),
 ]);

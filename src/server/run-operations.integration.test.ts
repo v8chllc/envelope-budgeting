@@ -493,3 +493,61 @@ describe.sequential("authenticated run operations", () => {
   });
 
 });
+
+describe("saved category rules on import", () => {
+  it("applies longest normalized mappings and refuses ambiguous matches", async () => {
+    await signIn();
+    const { amexCard } = await seedCards();
+    await database.insert(schema.envelope).values([
+      { id: "a", name: "Example A" }, { id: "b", name: "Example B" },
+    ]);
+    await database.insert(schema.payeeMapping).values([
+      { id: "1", text: " SHOP ", envelopeId: "a" },
+      { id: "2", text: "example   shop", envelopeId: "b" },
+      { id: "3", text: "food", envelopeId: "b" },
+    ]);
+    const form = new FormData();
+    form.set("balance", "0");
+    form.set("file", new File(["Date,Description,Amount\n11/01/2026,ExAmPlE    ShOp,10\n11/01/2026,Shop food,12\n11/01/2026,Shop,5"], "synthetic.csv"));
+    expect(await loadRun(amexCard.id, form)).toEqual({ ok: true });
+    const rows = (await database.select().from(schema.runRow)).sort((a,b) => a.position - b.position);
+    expect(rows.map(({ envelopeId, categorySource, open }) => [envelopeId, categorySource, open])).toEqual([
+      ["b", "mapping", false], [null, null, false], ["a", "mapping", false],
+    ]);
+    expect(rows[0].description).toBe("ExAmPlE    ShOp");
+    expect(await setRowOpen(amexCard.id, rows[0].id, true)).toEqual({ ok: true });
+    expect(await setRowEnvelope(amexCard.id, rows[0].id, "b")).toEqual({ ok: true });
+    expect(await setRowOpen(amexCard.id, rows[2].id, true)).toEqual({ ok: true });
+    expect(await setRowsEnvelope(amexCard.id, [rows[2].id], "a")).toEqual({ ok: true });
+    expect((await database.select().from(schema.runRow)).every((row) => row.categorySource === null)).toBe(true);
+  });
+
+  it("assigns closest notes once, respects signed amounts and date limits, rejects ties and reuses notes on replacement", async () => {
+    await signIn();
+    const { amexCard } = await seedCards();
+    await database.insert(schema.envelope).values([
+      { id: "a", name: "Example A" }, { id: "b", name: "Example B" },
+    ]);
+    await database.insert(schema.payeeMapping).values([{ id: "mapping", text: "shop", envelopeId: "a" }]);
+    await database.insert(schema.transactionNote).values([
+      { id: "1", text: "shop", envelopeId: "b", date: "2026-11-05", amountCents: 1000 },
+      { id: "2", text: "shop", envelopeId: "b", date: "2026-11-05", amountCents: 2000 },
+      { id: "3", text: "shop", envelopeId: "a", date: "2026-11-05", amountCents: -1000 },
+      { id: "4", text: "shop", envelopeId: "a", date: "2026-11-05", amountCents: 3000 },
+      { id: "5", text: "shop", envelopeId: "b", date: "2026-11-05", amountCents: 3000 },
+      { id: "6", text: "shop", envelopeId: "b", date: "2026-11-05", amountCents: 5000 },
+    ]);
+    const form = new FormData();
+    form.set("balance", "0");
+    form.set("file", new File(["Date,Description,Amount\n11/02/2026,Shop,10\n11/05/2026,SHOP,10\n11/08/2026,Shop,20\n11/05/2026,Shop,-10\n11/09/2026,Shop,20\n11/05/2026,Shop,30\n11/05/2026,Shop,40\n11/09/2026,Shop,50"], "synthetic.csv"));
+    for (let index = 0; index < 2; index++) {
+      expect(await loadRun(amexCard.id, form)).toEqual({ ok: true });
+      const rows = (await database.select().from(schema.runRow)).sort((a,b) => a.position - b.position);
+      expect(rows.map(({ envelopeId, categorySource, open }) => [envelopeId, categorySource, open])).toEqual([
+        ["a", "mapping", false], ["b", "note", false], ["b", "note", false],
+        ["a", "note", false], ["a", "mapping", false], [null, null, false], ["a", "mapping", false], ["a", "mapping", false],
+      ]);
+    }
+    expect(await database.select().from(schema.transactionNote)).toHaveLength(6);
+  });
+});
