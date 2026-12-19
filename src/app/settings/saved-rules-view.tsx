@@ -28,7 +28,9 @@ export function RuleForm({ kind, categories, row, error, pending, onSubmit, onDe
   return <form method="post" onSubmit={onSubmit} className={formStyle} aria-label={notes ? row ? "Edit note" : "Add note" : "Edit mapping"}>
     <div className="grid gap-4 sm:grid-cols-2">
       <label className="block text-sm font-medium text-slate-700">{notes ? "Payee text" : "Match text"}
-        <input name="text" defaultValue={row?.text ?? ""} className={fieldStyle} disabled={pending} />
+        {notes
+          ? <input name="text" defaultValue={row?.text ?? ""} className={fieldStyle} disabled={pending} />
+          : <textarea name="text" rows={1} defaultValue={row?.text ?? ""} className={`${fieldStyle} resize-y`} disabled={pending} />}
       </label>
       {notes && <>
         <label className="block text-sm font-medium text-slate-700">Amount
@@ -126,7 +128,12 @@ export function SavedRules(props: Props) {
     const input = { text: String(data.get("text") ?? ""), envelopeId: String(data.get("envelopeId") ?? "") };
     const selected = editor?.row;
     if (props.kind === "mappings") {
-      if (selected) void run(() => editMapping(selected.id, input));
+      if (selected) {
+        // A textarea normalizes line endings. Keep the stored description
+        // verbatim when the user only changes its category.
+        const text = selected.text.replace(/\r\n?/g, "\n") === input.text.replace(/\r\n?/g, "\n") ? selected.text : input.text;
+        void run(() => editMapping(selected.id, { ...input, text }));
+      }
     } else {
       const note = { ...input, amount: String(data.get("amount") ?? ""), date: String(data.get("date") ?? "") };
       void run(() => selected ? editNote(selected.id, note) : addNote(note));
