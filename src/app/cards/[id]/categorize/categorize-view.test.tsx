@@ -45,7 +45,7 @@ afterEach(async () => {
 const button = (text: string) => [...container.querySelectorAll("button")].find((item) => item.textContent === text)!;
 const picker = (description: string) => container.querySelector<HTMLButtonElement>(`button[aria-label^="Category for ${description}:"]`)!;
 const bulkPicker = () => container.querySelector<HTMLButtonElement>('button[aria-controls="bulk-category-picker"]');
-const boxes = () => [...container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+const boxes = () => [...container.querySelectorAll<HTMLInputElement>('table input[type="checkbox"]')];
 async function click(element: HTMLElement) { await act(async () => element.click()); }
 async function search(value: string) {
   const input = container.querySelector<HTMLInputElement>('input[type="search"]')!;
@@ -73,7 +73,7 @@ describe("mounted Categorize interactions", () => {
     expect(button("Food › Dining")).toBeUndefined(); expect(container.querySelector('section[aria-label="Top-level categories"]')).toBeNull();
     expect(button("Food › Groceries")).toBeTruthy();
     await click(button("Food › Groceries"));
-    expect(setRowEnvelope).toHaveBeenCalledWith("example-card", "row-b", "groceries");
+    expect(setRowEnvelope).toHaveBeenCalledWith("example-card", "row-b", "groceries", false);
     expect(picker("Example refund").textContent).toBe("Food › Groceries");
     expect(container.textContent).toContain("2 of 2 open rows categorized");
     expect(container.querySelector('input[type="search"]')).toBeNull();
@@ -230,7 +230,7 @@ describe("mounted Categorize interactions", () => {
     expect(button("Food › Dining")).toBeUndefined();
     await click(button("Food › Groceries"));
 
-    expect(setRowsEnvelope).toHaveBeenCalledExactlyOnceWith("example-card", { batches: [{ rowIds: ["row-a", "row-b", "row-c"] }] }, "groceries");
+    expect(setRowsEnvelope).toHaveBeenCalledExactlyOnceWith("example-card", { batches: [{ rowIds: ["row-a", "row-b", "row-c"] }] }, "groceries", false);
     expect(setRowEnvelope).not.toHaveBeenCalled();
     expect(boxes().every((box) => box.disabled)).toBe(true);
     expect(["Example market", "Example refund", "Example debit", "Example credit"].every((description) => picker(description).disabled)).toBe(true);
@@ -267,8 +267,8 @@ describe("mounted Categorize interactions", () => {
 
     await click(button("Food › Groceries"));
     expect(vi.mocked(setRowsEnvelope).mock.calls).toEqual([
-      ["example-card", { batches: [{ rowIds: ["row-a", "row-b"] }] }, "groceries"],
-      ["example-card", { batches: [{ rowIds: ["row-a", "row-b"] }] }, "groceries"],
+      ["example-card", { batches: [{ rowIds: ["row-a", "row-b"] }] }, "groceries", false],
+      ["example-card", { batches: [{ rowIds: ["row-a", "row-b"] }] }, "groceries", false],
     ]);
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(bulkPicker()).toBeNull();
@@ -304,8 +304,8 @@ describe("mounted Categorize interactions", () => {
     expect(container.querySelector('a[href="/cards/example-card/split"]')).toBeTruthy();
     await click(picker("Example refund"));
     await click(button("Food › Groceries"));
-    expect(setRowEnvelope).toHaveBeenCalledExactlyOnceWith("example-card", "row-b", "groceries");
-    expect(setRowsEnvelope).toHaveBeenCalledExactlyOnceWith("example-card", { batches: [{ rowIds: ["row-a", "row-c"] }] }, "groceries");
+    expect(setRowEnvelope).toHaveBeenCalledExactlyOnceWith("example-card", "row-b", "groceries", false);
+    expect(setRowsEnvelope).toHaveBeenCalledExactlyOnceWith("example-card", { batches: [{ rowIds: ["row-a", "row-c"] }] }, "groceries", false);
     expect(bulkPicker()?.disabled).toBe(true);
     expect(button("Continue to split").disabled).toBe(true);
     await act(async () => finish({ ok: true }));
@@ -320,4 +320,39 @@ describe("mounted Categorize interactions", () => {
     expect(bulkPicker()?.disabled).toBe(false);
     expect(container.querySelector('a[href="/cards/example-card/split"]')).toBeTruthy();
   });
+});
+
+it("opens each Remember checkbox off and clears import source labels on successful manual saves", async () => {
+  const data = props();
+  data.rows[0].categorySource = "note";
+  data.rows[1].categorySource = "mapping";
+  data.rows[1].envelopeId = "groceries";
+  await act(async () => root.render(<Categorize {...data} />));
+  expect(container.textContent).toContain("From note");
+  expect(container.textContent).toContain("From mapping");
+  const remember = () => container.querySelector<HTMLInputElement>('label input[type="checkbox"]')!;
+  await click(picker("Example market"));
+  expect(remember().checked).toBe(false);
+  expect(remember().parentElement?.textContent).toBe("Remember for this payee");
+  await click(remember());
+  await click(picker("Example market"));
+  await click(picker("Example market"));
+  expect(remember().checked).toBe(false);
+  await click(remember());
+  await click(container.querySelector<HTMLElement>('section[aria-label="Top-level categories"] button')!);
+  expect(setRowEnvelope).toHaveBeenCalledWith("example-card", "row-a", "root", true);
+  expect(container.textContent).not.toContain("From note");
+  expect(container.textContent).toContain("From mapping");
+  await click(boxes()[2]);
+  await click(bulkPicker()!);
+  expect(remember().checked).toBe(false);
+  expect(remember().parentElement?.textContent).toBe("Remember for these payees");
+  await click(remember());
+  await click(bulkPicker()!);
+  await click(bulkPicker()!);
+  expect(remember().checked).toBe(false);
+  await click(remember());
+  await click([...container.querySelectorAll<HTMLElement>("section button")].find((item) => item.textContent === "Food › Groceries")!);
+  expect(setRowsEnvelope).toHaveBeenCalledWith("example-card", { batches: [{ rowIds: ["row-b"] }] }, "groceries", true);
+  expect(container.textContent).not.toContain("From mapping");
 });
