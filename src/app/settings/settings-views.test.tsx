@@ -3,9 +3,11 @@ import { describe, expect, it, vi } from "vitest";
 import { TopBar } from "../top-bar";
 import { SettingsFrame } from "./settings-frame";
 import { CategoriesView, CategoryAddForm, CategoryEditForm } from "./categories/categories-view";
+import { RuleForm, SavedRulesView } from "./saved-rules-view";
 import { CardForm, CardsView } from "./cards/cards-view";
 
 vi.mock("@/server/budget-operations", () => ({}));
+vi.mock("@/server/category-rules", () => ({}));
 vi.mock("../sign-out", () => ({ signOut: async () => {} }));
 const folders = [
   { id: "food", name: "Food", parentFolderId: null },
@@ -28,7 +30,7 @@ describe("Settings rendering", () => {
     expect(bar).toMatch(/href="\/"[^>]*>Cards<\/a>/);
     expect(bar).toMatch(/href="\/settings\/categories"[^>]*>Settings<\/a>/);
     expect(bar).toMatch(/<button[^>]*>Sign out<\/button>/);
-    for (const tab of ["categories", "cards"] as const) {
+    for (const tab of ["categories", "cards", "mappings", "notes"] as const) {
       const html = renderToStaticMarkup(<SettingsFrame tab={tab}>Content</SettingsFrame>);
       expect(html).toMatch(/<h1[^>]*>Settings<\/h1>/);
       expect(html).toContain('aria-label="Settings"');
@@ -79,7 +81,7 @@ describe("Settings rendering", () => {
       "Categories are your envelopes. Folders only group them; nest them as deep as you like. Only categories take transactions.",
       "In folder", "Top level", "Name", "Add category", "Add folder",
       "No categories yet. Add a folder or a category above.",
-      "Add a category or a folder with the same name and folder fields; choose Top level for the root. Edit renames, moves or deletes. A folder must be empty to delete, and a category used in a card's latest run can't be deleted.",
+      "Add a category or a folder with the same name and folder fields; choose Top level for the root. Edit renames, moves or deletes. A folder must be empty to delete, and a category used in a card's latest run, a mapping or a note can't be deleted.",
     ]) expect(copy).toContain(value);
     const populated = renderToStaticMarkup(<CategoriesView folders={folders} envelopes={envelopes} />);
     expect(populated).toMatch(/<th[^>]*>Category<\/th>/);
@@ -111,5 +113,39 @@ describe("Settings rendering", () => {
     expect(text(html).includes("Delete")).toBe(editing);
     expect(html).toMatch(/<form[\s\S]*<p role="alert"[^>]*>Enter a name\.<\/p><\/form>/);
     if (editing) { expect(html).toContain('value="Example"'); expect(html).toMatch(/<option value="chase" selected="">Chase<\/option>/); }
+  });
+});
+
+describe("saved rule screens", () => {
+  const categories = [{ id: "groceries", path: "Food › Groceries" }];
+  const mapping = { id: "map", text: "Example shop", envelopeId: "groceries" };
+  const note = { id: "note", text: "Example shop", envelopeId: "groceries", amountCents: -1250, date: "2026-11-13" };
+
+  it("renders both empty states and only allows notes to be added", () => {
+    const mappings = text(renderToStaticMarkup(<SavedRulesView kind="mappings" rows={[]} categories={categories} />));
+    expect(mappings).toContain("No mappings yet");
+    expect(mappings).toContain("Tick “Remember for this payee” when you choose a category on Categorize.");
+    expect(mappings).not.toContain("Add mapping");
+    const notes = text(renderToStaticMarkup(<SavedRulesView kind="notes" rows={[]} categories={categories} />));
+    expect(notes).toContain("No notes yet");
+    expect(notes).toContain("Add note");
+    expect(notes).toContain("Add a note when a purchase needs a different category than its payee usually gets.");
+  });
+
+  it("renders mapping list, editing form and local save error", () => {
+    const html = renderToStaticMarkup(<SavedRulesView kind="mappings" rows={[mapping]} categories={categories} editor={{ row: mapping }} error="Another mapping already uses this match text. Nothing was saved." />);
+    for (const value of ["Match text", "Example shop", "Food › Groceries", "Edit", "Save", "Delete", "Cancel"]) expect(text(html)).toContain(value);
+    expect(html).toMatch(/<form[\s\S]*<p role="alert"[^>]*>Another mapping already uses this match text\. Nothing was saved\.<\/p><\/form>/);
+  });
+
+  it("renders notes list, add form and edit form with its save error", () => {
+    const html = renderToStaticMarkup(<SavedRulesView kind="notes" rows={[note]} categories={categories} editor={{}} />);
+    for (const value of ["Payee text", "Amount", "Date", "Category", "Example shop", "Food › Groceries", "−$12.50", "Nov 13, 2026", "Save", "Cancel"]) expect(text(html)).toContain(value);
+    expect(text(html)).not.toContain("Delete");
+    const edit = renderToStaticMarkup(<RuleForm kind="notes" categories={categories} row={note} error="Enter a valid calendar date." />);
+    expect(edit).toMatch(/name="amount"[^>]*value="-12.50"/);
+    expect(edit).toMatch(/name="date"[^>]*value="2026-11-13"/);
+    expect(text(edit)).toContain("Delete");
+    expect(edit).toMatch(/<form[\s\S]*<p role="alert"[^>]*>Enter a valid calendar date\.<\/p><\/form>/);
   });
 });

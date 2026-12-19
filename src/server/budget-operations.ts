@@ -3,7 +3,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
-import { card, envelope, folder } from "../db/budget-schema";
+import { card, envelope, folder, payeeMapping, transactionNote } from "../db/budget-schema";
 import { normalizeName } from "../lib/budget-name";
 import { compareNames, isFolderWithin } from "../lib/budget-tree";
 import { getDatabase } from "./database";
@@ -111,6 +111,12 @@ export async function editEnvelope(id: string, input: EnvelopeInput): Promise<Re
 export async function deleteEnvelope(id: string): Promise<Result> {
   return mutate("envelope", async (tx) => {
     if (typeof id !== "string") return null;
+    if ((await tx.select({ id: payeeMapping.id }).from(payeeMapping).where(eq(payeeMapping.envelopeId, id)).limit(1)).length) {
+      return { error: "This category is used by a mapping and can't be deleted." };
+    }
+    if ((await tx.select({ id: transactionNote.id }).from(transactionNote).where(eq(transactionNote.envelopeId, id)).limit(1)).length) {
+      return { error: "This category is used by a note and can't be deleted." };
+    }
     const deleted = await tx.delete(envelope).where(eq(envelope.id, id)).returning({ id: envelope.id });
     return deleted.length ? { ok: true } : null;
   });
