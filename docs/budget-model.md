@@ -44,10 +44,13 @@ Each card has at most one `run`, enforced by a unique card reference. A run
 holds `uploaded_at`, `balance_cents` and optional `done_at`. A new upload replaces
 the previous run and all its rows in one transaction; no history is retained.
 Deleting a card cascades to its run and rows. Deleting a category referenced by
-any run row is refused without changing data.
+any run row, mapping or note is refused without changing data. The error names
+a blocking use.
 
 A `run_row` holds its file-order position, calendar date, trimmed description,
-signed `amount_cents`, `open` (initially false) and optional envelope reference.
+signed `amount_cents`, `open` (initially false), optional envelope reference
+and nullable `category_source` (`mapping` or `note`). Existing rows retain
+their envelope and have no source after migration.
 Only open rows contribute to the open total. Difference is the entered balance
 minus that total. A card with no run is at Upload. Otherwise the step is
 Reconcile while difference is nonzero, then Categorize while any open row lacks
@@ -92,7 +95,18 @@ selected row in one transaction. The operation checks that the category exists
 and every selected row is open in the card's current run before writing. If any
 check fails, it saves nothing and leaves the rows ticked for retry. A successful
 save clears `done_at` even when the categories already match, and clears the
-ticks. The user chooses the category for each assignment.
+ticks. Both single and bulk pickers offer an opt-in Remember checkbox, off
+each time the picker opens. With Remember selected, a choice also saves a
+payee mapping for each distinct normalized stored description, skipping blank
+descriptions. It updates the sole longest matching mapping if one exists;
+otherwise it saves the full stored description as the match text. The bulk
+operation evaluates descriptions against the mappings present at the start of
+the save. The category and mapping changes commit together.
+
+An imported assignment displays From mapping or From note on Categorize. A
+successful manual choice clears its source even when the category is unchanged.
+That source remains cleared after reload. Categorize remains reachable for
+review when automatic assignments make the run Split ready.
 
 Split shows the current balance and sums only open rows per category, omitting
 zero sums. Categories follow Settings tree order, with folders before categories
@@ -115,6 +129,42 @@ Reconcile and uncategorized open rows to Categorize. Category saves resolve the
 current run on the server and accept only its open rows and existing envelopes.
 Completion uses the rendered run ID only as a precondition. All writers share
 the transaction lock with Upload and Settings.
+
+## Mappings and notes
+
+A `payee_mapping` stores match text and an envelope reference. Mappings are
+created through Remember on Categorize; Settings > Mappings lists them with
+category paths and permits editing or deleting each. Match text cannot be blank
+or duplicate another mapping after normalization.
+
+A `transaction_note` stores payee text, signed integer cents, a calendar date
+and an envelope reference. Settings > Notes lists notes and permits adding,
+editing or deleting them. Payee text cannot be blank, the date must be a valid
+calendar date, and the amount uses Upload's decimal grammar. Refunds are
+negative. Both kinds of rule apply to every card. Editing or deleting rules
+does not change already-loaded assignments. Their category foreign keys are
+restrictive.
+
+On a valid import, both rule text and row description are Unicode case-folded,
+trimmed and have runs of whitespace collapsed to a single space for substring
+matching. Stored transaction descriptions retain their original converted text.
+
+Notes have precedence. Each note is eligible for a row if text matches, the
+signed amount equals the row's cents exactly, and the dates are at most three
+calendar days apart. Candidates are matched globally by closest date first,
+then longest normalized text, then row file order. Each note can fill one row
+and each row can take one note. Tied eligible notes naming different categories
+leave that row uncategorized for the entire import, without consuming those
+notes or falling back to a mapping. Tied notes naming the same category use a
+stable note-ID tie breaker. Notes are retained and become eligible again on
+every replacement import.
+
+Rows without an available note take the longest matching mapping unless the
+longest matches tie across different categories, in which case the row stays
+uncategorized. Rows with no match stay uncategorized. The imported envelope
+reference and source are stored for every assigned row, even when the row is
+not open. The import calculation and replacement use the same transaction
+lock as manual assignments and rule mutations.
 
 ## Issuer exports
 

@@ -5,7 +5,9 @@ A personal envelope-budgeting web app.
 The app provides magic-link sign-in, a server session gate, Settings for a
 folder/category tree and cards, issuer-export Upload, a Cards home showing each
 card's latest run, Reconcile with saved ticks and an editable balance, Categorize
-with saved category choices, and a Split to enter manually in Goodbudget.
+with saved category choices and optional remembered payee mappings, and a Split
+to enter manually in Goodbudget. Imports fill categories from saved notes and
+mappings, with source labels on Categorize. Settings manages both kinds of rule.
 Categories are envelopes; cards store a name and an Amex or Chase issuer format.
 The code is public; the data is not. Fixtures and examples use made-up values.
 
@@ -304,6 +306,65 @@ Server-path integration tests reach both screens with synthetic sessions and
 operation-created run state; rendering tests cover category interaction and
 clipboard text. The sponsor judges the two screens against Figma before merge,
 including the secondary Upload export link on Split ready and Done cards.
+
+## Inspect remembered mappings and transaction notes
+
+Use the local setup and synthetic sign-in above with an empty local development
+budget. Create the folder `Food`, categories `Groceries` and `Dining` in it,
+and an Amex card `Example Amex`. Use the current migration on the loopback
+development database.
+
+1. Open Settings > Mappings and Notes before creating either kind of rule.
+   Compare their empty states and the four tabs with Figma **8b Settings:
+   Mappings, none yet** and **9b Settings: Notes, none yet**.
+2. Save a synthetic Amex CSV outside the repository:
+
+   ```csv
+   Date,Description,Amount
+   11/13/2026,Example Shop,10.00
+   11/14/2026,Example Shop,20.00
+   11/15/2026,Example Snack,5.00
+   ```
+
+3. Upload the file with balance `35.00` and tick all three rows open on
+   Reconcile. Continue to Categorize. Open the category picker for the first
+   Example Shop transaction. Confirm **Remember for this payee** is unchecked
+   by default. Check it and choose Food › Groceries. Open another picker and
+   confirm Remember is unchecked again. Visit Settings > Mappings; the match
+   text Example Shop appears with Food › Groceries.
+4. Choose **Edit** on that mapping. Check the text and category fields, Save,
+   Delete and Cancel. Change the text to blank and choose Save to see the
+   error within the form. Cancel and compare the list and error state with
+   Figma **8 Settings: Mappings** and **8a Settings: Mappings, editing with an
+   error**.
+5. In Settings > Notes choose **Add note**. Enter Example Shop, amount
+   `20.00`, date November 14, 2026, and Food › Dining. Save and compare the add
+   form and list with **9 Settings: Notes** and **9a Settings: Notes, adding**.
+   Open Edit on the saved note and check its populated fields and Delete
+   action. Cancel. Try adding a note with an invalid amount to see a save
+   error within the form, then Cancel.
+6. Upload the same synthetic CSV again with balance `35.00`. Reconcile starts
+   with all rows unticked. Tick all three open and continue to Categorize.
+   The 10.00 Example Shop row shows Food › Groceries and **From mapping**;
+   the 20.00 Example Shop row shows Food › Dining and **From note**. Example
+   Snack remains uncategorized. Compare the source labels and row picker with
+   Figma **4 Categorize**. Tick two rows, open the bulk picker and compare
+   **4a Categorize: bulk edit, rows selected** and **4b Categorize: bulk edit,
+   picker open**. Verify **Remember for these payees** starts unchecked each
+   time it opens.
+7. Assign the uncategorized row manually with Remember off. The run is Split
+   ready. Reopen Categorize and choose the same category on a source-labeled
+   row. Its label disappears and stays gone after reloading. Make a bulk
+   choice on the remaining source-labeled row with Remember off and check
+   that its label also disappears. Settings edits or deletions of mappings and
+   notes do not change loaded category assignments.
+8. Inspect the Categories and Cards tabs with the new navigation and category
+   deletion help text against Figma **6 Settings: Categories** and **7
+   Settings: Cards**. Attempt to delete a category still used by a rule or
+   latest run and check the refusal message; the category remains.
+
+The server-path and rendering tests exercise these operations with synthetic
+fixtures. The sponsor judges visual acceptance before merge.
 
 ## Governing documents
 
