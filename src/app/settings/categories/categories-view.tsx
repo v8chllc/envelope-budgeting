@@ -66,7 +66,7 @@ export function CategoriesView({ folders, envelopes, editing, editingSnapshot, a
           </tr>;
         })}</tbody></table> : <p className="px-5 py-8 text-sm text-slate-500">No categories yet. Add a folder or a category above.</p>}
     </div>
-    <p className="mt-4 max-w-4xl text-xs leading-5 text-slate-500">Add a category or a folder with the same name and folder fields; choose Top level for the root. Edit renames, moves or deletes. A folder must be empty to delete, and a category used in a card&apos;s latest run can&apos;t be deleted.</p>
+    <p className="mt-4 max-w-4xl text-xs leading-5 text-slate-500">Add a category or a folder with the same name and folder fields; choose Top level for the root. Edit renames, moves or deletes. A folder must be empty to delete, and a category used in a card&apos;s latest run, a mapping or a note can&apos;t be deleted.</p>
   </section>;
 }
 
