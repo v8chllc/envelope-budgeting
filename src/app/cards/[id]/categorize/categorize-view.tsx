@@ -15,14 +15,16 @@ type Props = Pick<Snapshot, "card" | "rows" | "categories">;
 const bulkPickerId = "bulk-category-picker";
 const checkboxStyle = "size-4 accent-indigo-600 disabled:opacity-60";
 
-function CategoryPicker({ id, categories, pending, onClose, onChoose }: {
+function CategoryPicker({ id, categories, pending, bulk = false, onClose, onChoose }: {
   id: string;
   categories: Props["categories"];
   pending: boolean;
+  bulk?: boolean;
   onClose: () => void;
-  onChoose: (envelopeId: string) => void;
+  onChoose: (envelopeId: string, remember: boolean) => void;
 }) {
   const [search, setSearch] = useState("");
+  const [remember, setRemember] = useState(false);
   const query = caseFold(search);
   const filtered = categories.filter((category) => caseFold(category.path).includes(query));
   const groups = [...new Map(filtered.map((category) => [category.folderId, category.group]))];
@@ -30,7 +32,11 @@ function CategoryPicker({ id, categories, pending, onClose, onChoose }: {
   return <div id={id} className="absolute inset-x-0 z-10 mt-2 rounded-lg border border-slate-200 bg-white p-3 shadow-lg" onKeyDown={(event) => { if (event.key === "Escape" && !pending) onClose(); }}>
     <label htmlFor={`${id}-search`} className="text-sm font-medium text-slate-600">Search categories</label>
     <input id={`${id}-search`} type="search" autoFocus disabled={pending} value={search} onChange={(event) => setSearch(event.currentTarget.value)} className={fieldStyle} />
-    <div className="mt-3 max-h-64 overflow-y-auto">
+    <label className="mt-3 flex items-center gap-2 text-sm">
+      <input type="checkbox" checked={remember} disabled={pending} className={checkboxStyle} onChange={(event) => setRemember(event.currentTarget.checked)} />
+      {bulk ? "Remember for these payees" : "Remember for this payee"}
+    </label>
+    <div className="mt-3 max-h-96 overflow-y-auto border-t border-slate-200 pt-2">
       {groups.map(([folderId, group]) => <section key={folderId === null ? "root" : `folder:${folderId}`} aria-label={group ?? "Top-level categories"}>
         {group !== null && <h2 className="px-2 py-2 text-xs font-semibold text-slate-500">{group}</h2>}
         {filtered.filter((category) => category.folderId === folderId).map((category) => <button
@@ -38,7 +44,7 @@ function CategoryPicker({ id, categories, pending, onClose, onChoose }: {
           type="button"
           disabled={pending}
           className="block w-full rounded-md px-2 py-2 text-left text-sm hover:bg-indigo-50 disabled:opacity-60"
-          onClick={() => onChoose(category.id)}
+          onClick={() => onChoose(category.id, remember)}
         >{category.path}</button>)}
       </section>)}
       {filtered.length === 0 && <p className="px-2 py-2 text-sm text-slate-500">No categories found.</p>}
@@ -88,7 +94,7 @@ export function Categorize({ card, rows: initialRows, categories }: Props) {
     setOpened(opened === pickerId ? null : pickerId);
   }
 
-  async function choose(envelopeId: string, rowId?: string) {
+  async function choose(envelopeId: string, remember: boolean, rowId?: string) {
     if (saving.current) return;
     const ids = rowId === undefined ? selectedIds : new Set([rowId]);
     saving.current = true;
@@ -96,14 +102,14 @@ export function Categorize({ card, rows: initialRows, categories }: Props) {
     if (rowId !== undefined) setFailure(undefined);
     try {
       const result = rowId === undefined
-        ? await setRowsEnvelope(card.id, bulkCategorySelection([...ids]), envelopeId)
-        : await setRowEnvelope(card.id, rowId, envelopeId);
+        ? await setRowsEnvelope(card.id, bulkCategorySelection([...ids]), envelopeId, remember)
+        : await setRowEnvelope(card.id, rowId, envelopeId, remember);
       if (!result || "error" in result) {
         if (rowId !== undefined) router.refresh();
         throw new Error("Save failed");
       }
       if (rowId === undefined) clearSelection();
-      setRows((current) => current.map((row) => ids.has(row.id) ? { ...row, envelopeId } : row));
+      setRows((current) => current.map((row) => ids.has(row.id) ? { ...row, envelopeId, categorySource: null } : row));
       setOpened(null);
       setFailure(undefined);
       router.refresh();
@@ -131,8 +137,8 @@ export function Categorize({ card, rows: initialRows, categories }: Props) {
             className={`${secondaryButton} flex w-full items-center justify-between gap-2 text-left`} onClick={() => togglePicker(bulkPickerId)}>
             Choose a category<span aria-hidden="true" className="text-slate-500">⌄</span>
           </button>
-          {opened === bulkPickerId && <CategoryPicker id={bulkPickerId} categories={categories} pending={pending}
-            onClose={() => setOpened(null)} onChoose={(id) => { void choose(id); }} />}
+          {opened === bulkPickerId && <CategoryPicker id={bulkPickerId} categories={categories} pending={pending} bulk
+            onClose={() => setOpened(null)} onChoose={(id, remember) => { void choose(id, remember); }} />}
         </div>
         <button type="button" disabled={pending} className={`${secondaryButton} ml-auto`} onClick={clearSelection}>Clear selection</button>
       </div>
@@ -171,11 +177,16 @@ export function Categorize({ card, rows: initialRows, categories }: Props) {
             <td className="px-5 py-4">{row.description}</td>
             <td className="whitespace-nowrap px-5 py-4 tabular-nums">{money(row.amountCents)}</td>
             <td className="min-w-64 px-5 py-4">
-              <div className="relative">
-                <button type="button" aria-label={`Category for ${row.description}: ${path}`} aria-expanded={opened === pickerId}
-                  aria-controls={pickerId} disabled={pending} className={`${secondaryButton} w-full text-left`} onClick={() => togglePicker(pickerId)}>{path}</button>
-                {opened === pickerId && <CategoryPicker id={pickerId} categories={categories} pending={pending}
-                  onClose={() => setOpened(null)} onChoose={(id) => { void choose(id, row.id); }} />}
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="relative w-full sm:w-90 sm:max-w-full">
+                  <button type="button" aria-label={`Category for ${row.description}: ${path}`} aria-expanded={opened === pickerId}
+                    aria-controls={pickerId} disabled={pending} className={`${secondaryButton} w-full text-left`} onClick={() => togglePicker(pickerId)}>{path}</button>
+                  {opened === pickerId && <CategoryPicker id={pickerId} categories={categories} pending={pending}
+                    onClose={() => setOpened(null)} onChoose={(id, remember) => { void choose(id, remember, row.id); }} />}
+                </div>
+                {row.categorySource && <span className={`rounded-md border px-2 py-1 text-xs whitespace-nowrap ${row.categorySource === "note" ? "border-indigo-100 bg-indigo-50 text-indigo-700" : "border-slate-200 bg-slate-50 text-slate-600"}`}>
+                  {row.categorySource === "note" ? "From note" : "From mapping"}
+                </span>}
               </div>
             </td>
           </tr>;

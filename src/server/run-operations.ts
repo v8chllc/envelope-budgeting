@@ -6,7 +6,7 @@ import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { card, envelope, folder, payeeMapping, run, runRow, transactionNote } from "../db/budget-schema";
 import { ROWS_PER_BULK_BATCH, type BulkCategorySelection } from "../lib/bulk-category-selection";
 import { budgetTree, compareNames, envelopePath, folderPath } from "../lib/budget-tree";
-import { importAssignments } from "../lib/category-matching";
+import { importAssignments, longestMappings, normalizeMatchText } from "../lib/category-matching";
 import { amex } from "../lib/transformers/amex";
 import { chase } from "../lib/transformers/chase";
 import { parseCents, type TransformResult } from "../lib/transformers/shared";
@@ -178,9 +178,33 @@ export async function getSplit(cardId: string) {
   return { ...snapshot, categories, totalCents: categories.reduce((total, category) => total + category.amountCents, 0) };
 }
 
-export async function setRowEnvelope(cardId: string, rowId: string, envelopeId: string): Promise<ReconcileResult> {
+type Transaction = Parameters<Parameters<ReturnType<typeof getDatabase>["transaction"]>[0]>[0];
+
+async function rememberPayees(tx: Transaction, rows: { description: string; position: number }[], envelopeId: string) {
+  const mappings = await tx.select().from(payeeMapping);
+  const seen = new Set<string>();
+  const updated = new Set<string>();
+  // Match against the state at the start of the save, in file order.
+  for (const row of rows.sort((a, b) => a.position - b.position)) {
+    const normalized = normalizeMatchText(row.description);
+    if (normalized === "" || seen.has(normalized)) continue;
+    seen.add(normalized);
+    const matches = longestMappings(row.description, mappings);
+    if (matches.length === 1) {
+      const id = matches[0].id;
+      if (!updated.has(id)) {
+        await tx.update(payeeMapping).set({ envelopeId }).where(eq(payeeMapping.id, id));
+        updated.add(id);
+      }
+    } else {
+      await tx.insert(payeeMapping).values({ id: randomUUID(), text: row.description, envelopeId });
+    }
+  }
+}
+
+export async function setRowEnvelope(cardId: string, rowId: string, envelopeId: string, remember = false): Promise<ReconcileResult> {
   if (!await getSettingsSession()) return null;
-  if (typeof cardId !== "string" || typeof rowId !== "string" || typeof envelopeId !== "string") return { error: { kind: "not_found" } };
+  if (typeof cardId !== "string" || typeof rowId !== "string" || typeof envelopeId !== "string" || typeof remember !== "boolean") return { error: { kind: "not_found" } };
   try {
     return await getDatabase().transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(169883, 2)`);
@@ -188,8 +212,9 @@ export async function setRowEnvelope(cardId: string, rowId: string, envelopeId: 
       if (!latest) return { error: { kind: "not_found" } };
       const [category] = await tx.select({ id: envelope.id }).from(envelope).where(eq(envelope.id, envelopeId));
       if (!category) return { error: { kind: "not_found" } };
-      const changed = await tx.update(runRow).set({ envelopeId, categorySource: null }).where(and(eq(runRow.id, rowId), eq(runRow.runId, latest.id), eq(runRow.open, true))).returning({ id: runRow.id });
+      const changed = await tx.update(runRow).set({ envelopeId, categorySource: null }).where(and(eq(runRow.id, rowId), eq(runRow.runId, latest.id), eq(runRow.open, true))).returning({ description: runRow.description, position: runRow.position });
       if (!changed.length) return { error: { kind: "not_found" } };
+      if (remember) await rememberPayees(tx, changed, envelopeId);
       await tx.update(run).set({ doneAt: null }).where(eq(run.id, latest.id));
       return { ok: true };
     });
@@ -198,10 +223,10 @@ export async function setRowEnvelope(cardId: string, rowId: string, envelopeId: 
   }
 }
 
-export async function setRowsEnvelope(cardId: string, selection: string[] | BulkCategorySelection, envelopeId: string): Promise<ReconcileResult> {
+export async function setRowsEnvelope(cardId: string, selection: string[] | BulkCategorySelection, envelopeId: string, remember = false): Promise<ReconcileResult> {
   if (!await getSettingsSession()) return null;
   const notFound = { error: { kind: "not_found" } } as const;
-  if (typeof cardId !== "string" || typeof envelopeId !== "string") return notFound;
+  if (typeof cardId !== "string" || typeof envelopeId !== "string" || typeof remember !== "boolean") return notFound;
   let rowIds: string[];
   if (Array.isArray(selection)) rowIds = selection;
   else {
@@ -226,10 +251,11 @@ export async function setRowsEnvelope(cardId: string, selection: string[] | Bulk
         eq(runRow.open, true),
         sql`${runRow.id} = any(${sql.param(ids)}::text[])`,
       );
-      const matches = await tx.select({ id: runRow.id }).from(runRow).where(selected);
+      const matches = await tx.select({ description: runRow.description, position: runRow.position }).from(runRow).where(selected);
       if (matches.length !== ids.length) return notFound;
 
       await tx.update(runRow).set({ envelopeId, categorySource: null }).where(selected);
+      if (remember) await rememberPayees(tx, matches, envelopeId);
       await tx.update(run).set({ doneAt: null }).where(eq(run.id, latest.id));
       return { ok: true };
     });
