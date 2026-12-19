@@ -164,3 +164,28 @@ it("manages mappings and notes through authenticated routes while preserving loa
   expect((await getNotes())!.rows).toEqual([]);
   expect((await getMappings())!.rows).toEqual([]);
 });
+
+it("preserves a remembered multiline description through a category-only edit and a subsequent import", async () => {
+  await signIn();
+  await addEnvelope({ name: "Groceries", folderId: null });
+  await addEnvelope({ name: "Dining", folderId: null });
+  const { envelopes } = (await getBudgetTree())!;
+  const groceries = envelopes.find((row) => row.name === "Groceries")!;
+  const dining = envelopes.find((row) => row.name === "Dining")!;
+  await addCard({ name: "Example card", format: "amex" });
+  const [card] = (await getCards())!;
+  const form = new FormData();
+  form.set("balance", "10");
+  form.set("file", new File(['Date,Description,Amount\n11/13/2026,"Example\r\nShop",10'], "synthetic.csv"));
+  expect(await loadRun(card.id, form)).toEqual({ ok: true });
+  const [row] = await database.select().from(schema.runRow);
+  expect(await setRowOpen(card.id, row.id, true)).toEqual({ ok: true });
+  expect(await setRowEnvelope(card.id, row.id, groceries.id, true)).toEqual({ ok: true });
+  const [mapping] = (await getMappings())!.rows;
+  expect(mapping.text).toBe("Example\r\nShop");
+  expect(await editMapping(mapping.id, { text: mapping.text, envelopeId: dining.id })).toEqual({ ok: true });
+  expect((await getMappings())!.rows).toMatchObject([{ text: "Example\r\nShop", envelopeId: dining.id }]);
+  form.set("file", new File(["Date,Description,Amount\n11/13/2026,Example Shop,10"], "synthetic.csv"));
+  expect(await loadRun(card.id, form)).toEqual({ ok: true });
+  expect(await database.select().from(schema.runRow)).toMatchObject([{ description: "Example Shop", envelopeId: dining.id, categorySource: "mapping" }]);
+});

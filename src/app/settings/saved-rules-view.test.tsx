@@ -17,7 +17,7 @@ const mapping = { id: "mapping", text: "Example", envelopeId: "groceries" };
 const note = { id: "note", text: "Example", envelopeId: "groceries", amountCents: -1000, date: "2026-11-13" };
 const button = (label: string) => [...container.querySelectorAll("button")].find((item) => item.textContent === label)!;
 async function click(label: string) { await act(async () => button(label).click()); }
-function fill(name: string, value: string) { container.querySelector<HTMLInputElement | HTMLSelectElement>(`[name="${name}"]`)!.value = value; }
+function fill(name: string, value: string) { container.querySelector<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(`[name="${name}"]`)!.value = value; }
 async function submit() { await act(async () => { container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); }); }
 
 beforeEach(() => {
@@ -41,7 +41,7 @@ it("keeps the mapping edit form and entered values after a refusal, then closes 
   await submit();
   expect(editMapping).toHaveBeenCalledWith("mapping", { text: "Changed", envelopeId: "dining" });
   expect(container.querySelector("form [role=alert]")?.textContent).toContain("Nothing was saved.");
-  expect(container.querySelector<HTMLInputElement>('[name="text"]')?.value).toBe("Changed");
+  expect(container.querySelector<HTMLTextAreaElement>('[name="text"]')?.value).toBe("Changed");
   expect(container.querySelector<HTMLSelectElement>('[name="envelopeId"]')?.value).toBe("dining");
   expect(navigation.refresh).not.toHaveBeenCalled();
   await submit();
@@ -71,4 +71,13 @@ it("adds a note and supports editing, cancelling and deleting existing notes", a
   await click("Delete");
   expect(deleteNote).toHaveBeenCalledWith("note");
   expect(container.querySelector("form")).toBeNull();
+});
+
+it.each(["Example\nShop", "Example\r\nShop", "Example\rShop"])("preserves the original mapping text %j when editing only its category", async (text) => {
+  await act(async () => root.render(<SavedRules kind="mappings" rows={[{ ...mapping, text }]} categories={categories} />));
+  await click("Edit");
+  expect(container.querySelector<HTMLTextAreaElement>('textarea[name="text"]')?.value).toBe("Example\nShop");
+  fill("envelopeId", "dining");
+  await submit();
+  expect(editMapping).toHaveBeenCalledWith("mapping", { text, envelopeId: "dining" });
 });
