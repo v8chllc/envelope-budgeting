@@ -26,7 +26,7 @@ describe.sequential("budgeting schema on the migrated test database", () => {
     await expect(pool.query(`insert into "run" (id, card_id, balance_cents) values ('second', 'card', 0)`)).rejects.toMatchObject({ code: "23505" });
     await database.insert(runRow).values({ id: "row", runId: "run", position: 1, date: "2026-11-14", description: "Example merchant", amountCents: -2545 });
     expect(await database.select().from(run)).toEqual([{ id: "run", cardId: "card", uploadedAt, balanceCents: 124018, doneAt: null }]);
-    expect(await database.select().from(runRow)).toEqual([{ id: "row", runId: "run", position: 1, date: "2026-11-14", description: "Example merchant", amountCents: -2545, open: false, envelopeId: null }]);
+    expect(await database.select().from(runRow)).toEqual([{ id: "row", runId: "run", position: 1, date: "2026-11-14", description: "Example merchant", amountCents: -2545, open: false, envelopeId: null, categorySource: null }]);
   });
 
   it.each([null, "parent"])("rejects case-insensitive sibling folder duplicates under %s", async (parent) => {
