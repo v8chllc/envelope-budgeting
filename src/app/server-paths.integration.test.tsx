@@ -217,6 +217,34 @@ describe.sequential("Cards reset server action", () => {
     };
   }
 
+  it("offers Reset at every run step reached through Settings and the run operations", async () => {
+    await signIn();
+    expect(await addEnvelope({ name: "Groceries", folderId: null })).toEqual({ ok: true });
+    const [category] = (await getBudgetTree())!.envelopes;
+    const steps = ["Upload", "Reconcile", "Categorize", "Split ready", "Done"] as const;
+    for (const [index, step] of steps.entries()) {
+      expect(await addCard({ name: `Example ${index} ${step}`, format: "amex" })).toEqual({ ok: true });
+      const selected = (await getCards())!.find((item) => item.name === `Example ${index} ${step}`)!;
+      if (step === "Upload") continue;
+      expect(await loadRun(selected.id, exportForm())).toEqual({ ok: true });
+      if (step === "Reconcile") continue;
+      const current = (await getCardsHome())!.find((item) => item.id === selected.id)!.run!;
+      const rows = (await database.select().from(schema.runRow)).filter((row) => row.runId === current.id);
+      for (const row of rows) expect(await setRowOpen(selected.id, row.id, true)).toEqual({ ok: true });
+      if (step === "Categorize") continue;
+      for (const row of rows) expect(await setRowEnvelope(selected.id, row.id, category.id)).toEqual({ ok: true });
+      if (step === "Done") expect(await markRunDone(selected.id, current.id)).toEqual({ ok: true });
+    }
+    const html = renderToStaticMarkup(await HomePage());
+    const rows = [...html.matchAll(/<tr class="border-t[^>]*>(.*?)<\/tr>/g)].map((match) => match[1]);
+    expect(rows).toHaveLength(steps.length);
+    const expected = [["Upload export"], ["Continue", "Reset"], ["Continue", "Reset"], ["View split", "Upload export", "Reset"], ["View split", "Upload export", "Reset"]];
+    for (const [index, step] of steps.entries()) {
+      expect(rows[index]).toContain(`>${step}</span>`);
+      expect([...rows[index].matchAll(/<(?:a|button) [^>]*>(.*?)<\/(?:a|button)>/g)].map((match) => match[1])).toEqual(expected[index]);
+    }
+  });
+
   it.each(["Reconcile", "Done"])("deletes only the confirmed upload at %s and preserves saved settings", async (step) => {
     const { selected } = await setupCards();
     expect(await addFolder({ name: "Food", parentFolderId: null })).toEqual({ ok: true });
@@ -249,6 +277,11 @@ describe.sequential("Cards reset server action", () => {
       rows: before.rows.filter((item) => item.run_id !== current.id),
     });
     expect((await getCardsHome())!.find((item) => item.id === selected.id)).toEqual({ ...selected, run: null });
+    const refreshed = renderToStaticMarkup(await HomePage());
+    const cleared = [...refreshed.matchAll(/<tr class="border-t[^>]*>(.*?)<\/tr>/g)].map((match) => match[1]).find((row) => row.includes(selected.name))!;
+    expect([...cleared.matchAll(/<td[^>]*>(.*?)<\/td>/g)].slice(0, 5).map((match) => match[1].replace(/<[^>]*>/g, ""))).toEqual(["—", "—", "—", "—", "Upload"]);
+    expect(cleared).toMatch(/>Upload export<\/a>/);
+    expect(cleared).not.toContain(">Reset</button>");
     for (const Page of [ReconcilePage, CategorizePage, SplitPage]) {
       await expect(Page({ params: Promise.resolve({ id: selected.id }) })).rejects.toThrow(new RegExp(`^REDIRECT /cards/${selected.id}/upload$`));
     }
