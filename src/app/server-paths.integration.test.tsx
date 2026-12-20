@@ -22,9 +22,12 @@ import SignInPage from "./sign-in/page";
 import { signOut } from "./sign-out";
 import SplitPage from "./cards/[id]/split/page";
 import { submitMarkEntered } from "./cards/[id]/split/actions";
+import { submitReset } from "./cards-actions";
 import CategorizePage from "./cards/[id]/categorize/page";
 import ReconcilePage from "./cards/[id]/reconcile/page";
-import { loadRun, setRowEnvelope, setRowOpen, updateRunBalance } from "../server/run-operations";
+import { getCardsHome, loadRun, markRunDone, setRowEnvelope, setRowOpen, updateRunBalance } from "../server/run-operations";
+import { addCard, addEnvelope, addFolder, deleteCard, getBudgetTree, getCards } from "../server/budget-operations";
+import { addNote } from "../server/category-rules";
 import UploadPage from "./cards/[id]/upload/page";
 import { submitUpload } from "./cards/[id]/upload/actions";
 import { revalidatePath } from "next/cache";
@@ -181,6 +184,112 @@ describe.sequential("Cards and Upload server paths", () => {
     }
     expect(html).not.toContain("Signed in as");
     expect(html.match(/>Sign out<\/button>/g)).toHaveLength(1);
+  });
+});
+
+describe.sequential("Cards reset server action", () => {
+  function exportForm(balance = "30.00") {
+    const form = new FormData();
+    form.set("balance", balance);
+    form.set("file", new File(["Date,Description,Amount\n11/01/2026,Example Shop,10.00\n11/02/2026,Example Snack,20.00"], "synthetic.csv"));
+    return form;
+  }
+
+  async function setupCards() {
+    await signIn();
+    expect(await addCard({ name: "Example Amex", format: "amex" })).toEqual({ ok: true });
+    expect(await addCard({ name: "Example Other", format: "amex" })).toEqual({ ok: true });
+    const [selected, other] = (await getCards())!;
+    expect(await loadRun(selected.id, exportForm())).toEqual({ ok: true });
+    expect(await loadRun(other.id, exportForm())).toEqual({ ok: true });
+    return { selected, other };
+  }
+
+  async function snapshot() {
+    return {
+      cards: (await pool.query('select * from "card" order by id')).rows,
+      folders: (await pool.query('select * from "folder" order by id')).rows,
+      categories: (await pool.query('select * from "envelope" order by id')).rows,
+      mappings: (await pool.query('select * from "payee_mapping" order by id')).rows,
+      notes: (await pool.query('select * from "transaction_note" order by id')).rows,
+      runs: (await pool.query('select * from "run" order by id')).rows,
+      rows: (await pool.query('select * from "run_row" order by id')).rows,
+    };
+  }
+
+  it.each(["Reconcile", "Done"])("deletes only the confirmed upload at %s and preserves saved settings", async (step) => {
+    const { selected } = await setupCards();
+    expect(await addFolder({ name: "Food", parentFolderId: null })).toEqual({ ok: true });
+    const [folder] = (await getBudgetTree())!.folders;
+    expect(await addEnvelope({ name: "Groceries", folderId: folder.id })).toEqual({ ok: true });
+    const [category] = (await getBudgetTree())!.envelopes;
+    expect(await addNote({ text: "Example Snack", amount: "20.00", date: "2026-11-02", envelopeId: category.id })).toEqual({ ok: true });
+    // Import after creating the note so its source assignment is also present.
+    expect(await loadRun(selected.id, exportForm())).toEqual({ ok: true });
+    const current = (await getCardsHome())!.find((item) => item.id === selected.id)!.run!;
+    const rows = (await database.select().from(schema.runRow)).filter((row) => row.runId === current.id);
+    for (const row of rows) expect(await setRowOpen(selected.id, row.id, true)).toEqual({ ok: true });
+    const shop = rows.find((row) => row.description === "Example Shop")!;
+    expect(await setRowEnvelope(selected.id, shop.id, category.id, true)).toEqual({ ok: true });
+    if (step === "Done") {
+      expect(await markRunDone(selected.id, current.id)).toEqual({ ok: true });
+    } else {
+      expect(await updateRunBalance(selected.id, "31.00", current.id)).toEqual({ ok: true });
+    }
+    expect((await getCardsHome())!.find((item) => item.id === selected.id)!.run!.step).toBe(step);
+    const before = await snapshot();
+    expect(before.mappings).toHaveLength(1);
+    expect(before.notes).toHaveLength(1);
+    vi.mocked(revalidatePath).mockClear();
+    expect(await submitReset(selected.id, current.id)).toEqual({ ok: true });
+    expect(revalidatePath).toHaveBeenCalledWith("/");
+    expect(await snapshot()).toEqual({
+      ...before,
+      runs: before.runs.filter((item) => item.id !== current.id),
+      rows: before.rows.filter((item) => item.run_id !== current.id),
+    });
+    expect((await getCardsHome())!.find((item) => item.id === selected.id)).toEqual({ ...selected, run: null });
+    for (const Page of [ReconcilePage, CategorizePage, SplitPage]) {
+      await expect(Page({ params: Promise.resolve({ id: selected.id }) })).rejects.toThrow(new RegExp(`^REDIRECT /cards/${selected.id}/upload$`));
+    }
+    expect(await loadRun(selected.id, exportForm())).toEqual({ ok: true });
+    const fresh = (await getCardsHome())!.find((item) => item.id === selected.id)!.run!;
+    expect(fresh.id).not.toBe(current.id);
+    const freshRows = (await database.select().from(schema.runRow)).filter((row) => row.runId === fresh.id);
+    expect(freshRows).toEqual(expect.arrayContaining([
+      expect.objectContaining({ description: "Example Shop", envelopeId: category.id, categorySource: "mapping" }),
+      expect.objectContaining({ description: "Example Snack", envelopeId: category.id, categorySource: "note" }),
+    ]));
+  });
+
+  it.each(["anonymous", "removed"])("preserves data when a %s session requests reset", async (mode) => {
+    const { selected } = await setupCards();
+    const current = (await getCardsHome())!.find((item) => item.id === selected.id)!.run!;
+    const before = await snapshot();
+    if (mode === "anonymous") state.headers = new Headers();
+    else state.config = parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "" });
+    vi.mocked(revalidatePath).mockClear();
+    await expect(submitReset(selected.id, current.id)).rejects.toThrow(/^REDIRECT \/sign-in$/);
+    expect(await snapshot()).toEqual(before);
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("rejects mismatched, replaced and deleted run identities without touching any stored data", async () => {
+    const { selected, other } = await setupCards();
+    const cards = (await getCardsHome())!;
+    const old = cards.find((item) => item.id === selected.id)!.run!;
+    const otherRun = cards.find((item) => item.id === other.id)!.run!;
+    expect(await loadRun(selected.id, exportForm("99.00"))).toEqual({ ok: true });
+    const before = await snapshot();
+    vi.mocked(revalidatePath).mockClear();
+    expect(await submitReset(selected.id, otherRun.id)).toEqual({ error: { kind: "conflict" } });
+    expect(await submitReset(selected.id, old.id)).toEqual({ error: { kind: "conflict" } });
+    expect(await snapshot()).toEqual(before);
+    expect(await deleteCard(selected.id)).toEqual({ ok: true });
+    const afterDeletion = await snapshot();
+    expect(await submitReset(selected.id, old.id)).toEqual({ error: { kind: "not_found" } });
+    expect(await snapshot()).toEqual(afterDeletion);
+    expect(revalidatePath).not.toHaveBeenCalled();
   });
 });
 
