@@ -198,8 +198,15 @@ real exports, account data or production services for inspection.
 8. Compare `/` and the Upload states with Figma frames **1 Cards**, **1a Cards:
    no cards yet**, **2 Upload**, **2a Upload: no file yet**, **2b Upload: columns
    don’t match** and **2c Upload: empty file**. Cards at Reconcile offer **Continue** to Reconcile;
-   Categorize offers **Continue** to Categorize. Split ready and Done offer
-   **View split** plus **Upload export**; Upload offers **Upload export**.
+   Categorize offers **Continue** to Categorize, and both steps also offer
+   **Reset**. Split ready and Done offer **View split**, **Upload export** and
+   **Reset**; Upload offers **Upload export** alone.
+9. Choose **Reset** on a card with an upload. Check that the confirmation
+   names the card and explains that its uploaded transactions and progress
+   will be discarded. Choose **Cancel** and check the figures stay the same.
+   Open Reset again and choose **Confirm reset**. The card returns to Upload
+   with four em dashes and **Upload export**. Its Settings definition, saved
+   mappings and notes, categories and the other card's run remain.
 
 Rendering tests check exact Upload copy and preview states. Server-path
 integration tests cover Cards figures, session gates and the actual load action.
@@ -291,7 +298,8 @@ Date,Description,Amount
    The app sends nothing to Goodbudget and records no payment. Enter the split
    manually when appropriate. For this synthetic inspection, choose **Mark
    entered in Goodbudget**: it returns to Cards, whose step is **Done** and whose
-   actions are **View split** and the secondary **Upload export** link.
+   actions are **View split**, the secondary **Upload export** link, and
+   **Reset**.
 6. **View split** retains the totals, Copy all and **Back to categorize**, with
    no completion button. Go back and save a category again; Cards returns to
    **Split ready**. Mark entered again, then change a tick or balance in

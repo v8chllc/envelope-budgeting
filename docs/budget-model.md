@@ -56,9 +56,19 @@ minus that total. A card with no run is at Upload. Otherwise the step is
 Reconcile while difference is nonzero, then Categorize while any open row lacks
 an envelope, then Split ready, or Done once `done_at` is set. Cards figures are
 read from one consistent database snapshot. Cards at Reconcile offer Continue to
-Reconcile; cards at Categorize offer Continue to Categorize. Cards at Split ready
-or Done offer View split plus Upload export for the next run. Cards at Upload
-offer Upload export.
+Reconcile and Reset; cards at Categorize offer Continue to Categorize and Reset.
+Cards at Split ready or Done offer View split, Upload export for the next run,
+and Reset. Cards at Upload offer Upload export alone.
+
+Reset asks for confirmation naming the card and explaining that its uploaded
+transactions and progress will be discarded. Cancel preserves the run. Confirm
+deletes the current run and all its rows in one transaction, including the
+balance, open selections, category assignments and sources, and completion
+state. The Cards row returns to Upload with empty figures. Card definitions,
+folders and categories, saved payee mappings and transaction notes, and other
+cards' runs and rows are preserved. Reset checks the session and current
+allowlist, shares the run and Settings transaction lock, and requires the
+confirmed run ID to still be current. A stale or failed reset reports an error.
 
 ## Reconcile
 
