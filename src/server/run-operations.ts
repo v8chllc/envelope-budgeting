@@ -78,6 +78,24 @@ export async function getCardsHome() {
   });
 }
 
+export async function resetRun(cardId: string, expectedRunId: string): Promise<{ ok: true } | { error: { kind: "not_found" | "conflict" } } | null> {
+  if (!await getSettingsSession()) return null;
+  if (typeof cardId !== "string") return { error: { kind: "not_found" } };
+  try {
+    return await getDatabase().transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(169883, 2)`);
+      const [latest] = await tx.select({ id: run.id }).from(run).where(eq(run.cardId, cardId));
+      if (!latest) return { error: { kind: "not_found" } };
+      if (typeof expectedRunId !== "string" || latest.id !== expectedRunId) return { error: { kind: "conflict" } };
+      // Deleting the current run cascades to its rows, leaving saved rules intact.
+      await tx.delete(run).where(eq(run.id, latest.id));
+      return { ok: true };
+    });
+  } catch {
+    throw new Error("Unable to reset this upload.");
+  }
+}
+
 export type ReconcileResult = { ok: true } | { error: { kind: "not_found" | "balance_error" | "conflict" } } | null;
 
 /** Read the card, its current run and every row from one snapshot. */
