@@ -74,6 +74,20 @@ Commit generated migrations with schema changes. Regeneration must leave
 and never migrates a database. CI runs the same install, lint, type, unit,
 migration, integration and build commands on pull requests and pushes to `main`.
 
+## Session-free database operations
+
+Server-side Node scripts can import `src/server/budget-operations-db.ts`,
+`src/server/run-operations-db.ts` and `src/server/category-rules-db.ts` without a
+browser session. Run scripts with the pinned toolchain and the server export
+condition:
+
+```sh
+mise exec -- node --conditions=react-server --import tsx path/to/script.mts
+```
+
+Export the local server configuration as described above before calling database
+operations.
+
 ## Seed categories
 
 Run the one-time category seed with the pinned toolchain and only
