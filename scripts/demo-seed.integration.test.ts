@@ -1,10 +1,17 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { Pool } from "pg";
-import { afterAll, expect, it } from "vitest";
+import { afterAll, expect, it, vi } from "vitest";
 import { localTestDatabaseUrl } from "../tests/support/local-test-db";
 import { syntheticServerEnv } from "../tests/support/browser-env";
 import { clearAmbientPgSettings, demoDatabaseUrl } from "./demo-database";
+
+vi.mock("server-only", () => ({}));
+const { getDatabase } = vi.hoisted(() => ({
+  getDatabase: vi.fn(() => { throw new Error("Unexpected database access"); }),
+}));
+// Prevent any real connection even if the direct-call guard regresses.
+vi.mock("../src/server/database", () => ({ getDatabase }));
 
 const databaseUrl = demoDatabaseUrl(localTestDatabaseUrl(process.env.TEST_DATABASE_URL));
 clearAmbientPgSettings();
@@ -75,4 +82,29 @@ it.each([
   expect(result.code).toBe(1);
   expect(result.stderr).toContain(reason);
   expect(await snapshot()).toEqual(before);
+});
+
+it.each([
+  ["postgresql://synthetic:synthetic@remote.example.invalid/envelope_budgeting_test", "loopback host"],
+  ["postgresql://synthetic:synthetic@127.0.0.1/other", "name envelope_budgeting_dev or envelope_budgeting_test"],
+])("refuses a direct call using an unsafe cached database target", async (target, reason) => {
+  expect(await seed()).toEqual({ code: 0, stderr: "" });
+  const before = await snapshot();
+  vi.resetModules();
+  getDatabase.mockClear();
+  for (const [key, value] of Object.entries(syntheticServerEnv(target))) {
+    vi.stubEnv(key, value);
+  }
+  try {
+    const { getServerConfig } = await import("../src/server/env");
+    expect(getServerConfig().DATABASE_URL).toBe(target);
+    // Changing the ambient URL cannot make the cached connection target safe.
+    vi.stubEnv("DATABASE_URL", databaseUrl);
+    const { seedDemo } = await import("./demo-seed");
+    await expect(seedDemo()).rejects.toThrow(reason);
+    expect(getDatabase).not.toHaveBeenCalled();
+    expect(await snapshot()).toEqual(before);
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });

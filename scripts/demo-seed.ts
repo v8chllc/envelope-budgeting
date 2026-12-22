@@ -3,12 +3,15 @@ import { addCard, addEnvelope, addFolder, getBudgetTree, getCards } from "../src
 import { addNote } from "../src/server/category-rules-db";
 import { getReconcile, loadRun, markRunDone, setRowEnvelope, setRowOpen } from "../src/server/run-operations-db";
 import { getDatabase } from "../src/server/database";
+import { getServerConfig } from "../src/server/env";
+import { demoDatabaseUrl } from "./demo-database";
 
 function requireSuccess(result: { ok: true } | { error: unknown } | null) {
   if (!result || !("ok" in result)) throw new Error("Demo budget operation failed.");
 }
 
 export async function seedDemo() {
+  demoDatabaseUrl(getServerConfig().DATABASE_URL);
   await getDatabase().execute(sql`TRUNCATE run_row, run, card, payee_mapping, transaction_note, envelope, folder`);
 
   for (const name of ["Food", "Home"]) {
