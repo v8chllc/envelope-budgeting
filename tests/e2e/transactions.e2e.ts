@@ -42,7 +42,7 @@ test.describe.serial("seeded Transactions journeys", () => {
     await expect(editor.getByLabel("Amount", { exact: true })).toHaveValue("-62.40");
     await editor.getByLabel("Amount", { exact: true }).fill("-65.40");
     await editor.getByRole("button", { name: "Save" }).click();
-    await expect(editor.getByRole("alert")).toContainText("Transaction lines must sum to the amount.");
+    await expect(editor.getByRole("alert")).toContainText("The lines add up to $62.40, not the amount $65.40.");
     await expect(market).toContainText("−$62.40");
     await expect(editor.getByLabel("Amount", { exact: true })).toHaveValue("-65.40");
 
@@ -50,12 +50,13 @@ test.describe.serial("seeded Transactions journeys", () => {
     await editor.getByRole("button", { name: "Save" }).click();
     await expect(editor).toHaveCount(0);
     await expect(market).toContainText("−$65.40");
-    await expect(market).toContainText("−$51.40");
+    await expect(market).toContainText("$51.40");
 
     await page.getByRole("button", { name: "Undo batch" }).click();
     await confirmation.getByRole("button", { name: "Undo batch" }).click();
-    await expect(page.getByRole("main").getByRole("alert")).toContainText("This batch cannot be undone because its transactions have changed.");
+    await expect(page.getByRole("main").getByRole("alert")).toContainText("This batch can’t be undone because a transaction in it was edited: Example Corner Market, Dec 18. Nothing changed.");
     await expect(market).toContainText("−$65.40");
+    await expect(market.getByText(/^Edited /)).toBeVisible();
     await expect(transaction(page, "Example Consulting")).toBeVisible();
     await expect(transaction(page, "Example Hosting")).toBeVisible();
     await page.getByRole("button", { name: "Clear", exact: true }).click();
@@ -64,7 +65,7 @@ test.describe.serial("seeded Transactions journeys", () => {
     const transfer = transaction(page, "Example Transfer");
     await transfer.getByRole("button", { name: "Edit Example Transfer" }).click();
     await expect(editor.getByRole("combobox", { name: "Kind", exact: true })).toHaveValue("transfer");
-    await expect(editor.getByRole("combobox", { name: "Other account", exact: true }).locator("option:checked")).toHaveText("Business Checking");
+    await expect(editor.getByRole("combobox", { name: "To account", exact: true }).locator("option:checked")).toHaveText("Business Checking");
     await expect(editor.getByRole("region", { name: "Split lines" })).toHaveCount(0);
     await editor.getByLabel("Amount", { exact: true }).fill("-305.00");
     await editor.getByRole("button", { name: "Save" }).click();
