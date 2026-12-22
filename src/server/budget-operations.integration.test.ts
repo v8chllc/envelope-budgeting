@@ -226,7 +226,7 @@ describe.sequential("authenticated settings operations", () => {
       () => ledger.deleteAccount(account.id), () => ledger.addTag({ name: "New tag" }), () => ledger.editTag(tag.id, { name: "Changed" }),
       () => ledger.deleteTag(tag.id), () => ledger.setAccountTag(account.id, null), () => ledger.setCategoryTag(groceries.id, tag.id, true),
       () => ledger.setCardDefaults(card.id, { accountId: account.id, tagId: tag.id }),
-      () => ledger.getTransactions(), () => ledger.getTransaction(transactionId), () => ledger.getBatches(), () => ledger.getBatch(batchId), () => ledger.getChangeLog(),
+      () => ledger.getBalances(), () => ledger.getTransactions(), () => ledger.getTransaction(transactionId), () => ledger.getBatches(), () => ledger.getBatch(batchId), () => ledger.getChangeLog(),
       () => ledger.addTransaction(input), () => ledger.editTransaction(transactionId, input), () => ledger.deleteTransaction(transactionId),
       () => ledger.saveBatch([input]), () => ledger.undoBatch(batchId),
       () => addFolder({ name: "New", parentFolderId: null }), () => editFolder(food.id, { name: "Changed", parentFolderId: null }), () => deleteFolder(home.id),

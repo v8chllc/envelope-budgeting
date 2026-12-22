@@ -98,3 +98,8 @@ export async function undoBatch(id: string) {
   const session = await getSettingsSession();
   return session ? db.undoBatch(session.user.id, id) : null;
 }
+
+export async function getBalances() {
+  const session = await getSettingsSession();
+  return session ? db.getBalances(session.user.id) : null;
+}

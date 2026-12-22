@@ -363,3 +363,123 @@ it("scopes transaction/batch reads and writes, transfer references and logs", as
     () => ledger.undoBatch("a", other.batchId),
   ]) await unchanged(call, null);
 });
+
+it("calculates account, cleared, category and Available balances with signed multi-tag cent shares", async () => {
+  await ledger.addTag("a", { name: "Zulu" });
+  await ledger.addTag("a", { name: "Alpha" });
+  await ledger.addTag("a", { name: "Middle" });
+  const [alpha, middle, zulu] = await ledger.getTags("a");
+  await ledger.addAccount("a", { name: "Bank", kind: "checking", tagId: alpha.id });
+  await ledger.addAccount("a", { name: "Savings", kind: "savings", tagId: zulu.id });
+  await ledger.addAccount("a", { name: "Cash", kind: "cash" });
+  const [bank, cash, savings] = await ledger.getAccounts("a");
+  await pool.query(`insert into envelope (id, user_id, name) values
+    ('negative', 'a', 'Negative'), ('untagged', 'a', 'Untagged')`);
+  for (const item of [zulu, middle, alpha]) {
+    await ledger.setCategoryTag("a", "category", item.id, true);
+    await ledger.setCategoryTag("a", "negative", item.id, true);
+  }
+  await addTransaction(sample(bank.id, {
+    amountCents: 1000, cleared: true, tagId: middle.id,
+    lines: [{ envelopeId: "category", amountCents: 101 }, { envelopeId: "untagged", amountCents: 100 }, { envelopeId: null, amountCents: 799 }],
+  }));
+  await addTransaction(sample(bank.id, {
+    kind: "expense", amountCents: -5, lines: [{ envelopeId: "negative", amountCents: -5 }],
+  }));
+  await addTransaction(sample(bank.id, {
+    kind: "transfer", amountCents: -200, otherAccountId: savings.id, cleared: true, lines: [],
+  }));
+  await addTransaction(sample(cash.id, {
+    kind: "adjustment", amountCents: 100, lines: [{ envelopeId: null, amountCents: 100 }],
+  }));
+  // 101 / 3 allocates 34, 34, 33; -5 / 3 allocates -2, -2, -1.
+  const expected = {
+    accounts: [
+      { accountId: bank.id, balanceCents: 795, clearedBalanceCents: 800 },
+      { accountId: cash.id, balanceCents: 100, clearedBalanceCents: 0 },
+      { accountId: savings.id, balanceCents: 200, clearedBalanceCents: 200 },
+    ],
+    categories: [
+      { envelopeId: "category", balanceCents: 101 },
+      { envelopeId: "negative", balanceCents: -5 },
+      { envelopeId: "untagged", balanceCents: 100 },
+    ],
+    availableCents: 899,
+    availableByTag: [
+      { tagId: alpha.id, availableCents: 763 },
+      { tagId: middle.id, availableCents: -32 },
+      { tagId: zulu.id, availableCents: 168 },
+    ],
+  };
+  expect(await ledger.getBalances("a")).toEqual(expected);
+  state.owner = "a";
+  expect(await actions.getBalances()).toEqual(expected);
+  // The tag on a transaction is independent of the account and category tags.
+  const [transaction] = (await ledger.getTransactions("a")).filter((row) => row.amountCents === 1000);
+  expect(await ledger.editTransaction("a", transaction.id, {
+    ...sample(bank.id, { amountCents: 1000, cleared: true, tagId: zulu.id,
+      lines: [{ envelopeId: "category", amountCents: 101 }, { envelopeId: "untagged", amountCents: 100 }, { envelopeId: null, amountCents: 799 }] }),
+  })).toEqual({ ok: true });
+  expect(await ledger.getBalances("a")).toEqual(expected);
+});
+
+it("calculates signed allocation remainders separately and recomputes after tag and transaction changes", async () => {
+  await ledger.addTag("a", { name: "Beta" });
+  await ledger.addTag("a", { name: "Alpha" });
+  const [alpha, beta] = await ledger.getTags("a");
+  await ledger.addAccount("a", { name: "Cash", kind: "cash", tagId: alpha.id });
+  const [account] = await ledger.getAccounts("a");
+  for (const item of [beta, alpha]) await ledger.setCategoryTag("a", "category", item.id, true);
+  const input = sample(account.id, { amountCents: -3, kind: "expense", lines: [{ envelopeId: "category", amountCents: -3 }] });
+  const id = await addTransaction(input);
+  expect(await ledger.getBalances("a")).toMatchObject({
+    availableCents: 0, availableByTag: [{ tagId: alpha.id, availableCents: -1 }, { tagId: beta.id, availableCents: 1 }],
+  });
+  await ledger.editTransaction("a", id, { ...input, amountCents: 3, kind: "income", lines: [{ envelopeId: "category", amountCents: 3 }] });
+  expect(await ledger.getBalances("a")).toMatchObject({
+    availableCents: 0, availableByTag: [{ tagId: alpha.id, availableCents: 1 }, { tagId: beta.id, availableCents: -1 }],
+  });
+  await ledger.editTag("a", beta.id, { name: "Aardvark" });
+  expect(await ledger.getBalances("a")).toMatchObject({
+    availableByTag: [{ tagId: beta.id, availableCents: -2 }, { tagId: alpha.id, availableCents: 2 }],
+  });
+  await ledger.deleteTransaction("a", id);
+  expect(await ledger.getBalances("a")).toMatchObject({
+    accounts: [{ accountId: account.id, balanceCents: 0, clearedBalanceCents: 0 }],
+    availableCents: 0, availableByTag: [{ tagId: beta.id, availableCents: 0 }, { tagId: alpha.id, availableCents: 0 }],
+  });
+});
+
+it("balances ignore the other user's ledger, tag links and accounts", async () => {
+  const a = await seed("a");
+  const b = await seed("b");
+  await ledger.setCategoryTag("a", "category", a.tag.id, true);
+  await ledger.setCategoryTag("b", "category", b.tag.id, true);
+  await addTransaction(sample(a.account.id, { amountCents: 100, lines: [{ envelopeId: "category", amountCents: 25 }, { envelopeId: null, amountCents: 75 }] }), "a");
+  const before = await ledger.getBalances("a");
+  expect(before).toEqual({
+    accounts: [{ accountId: a.account.id, balanceCents: 100, clearedBalanceCents: 0 }],
+    categories: [{ envelopeId: "category", balanceCents: 25 }],
+    availableCents: 75,
+    availableByTag: [{ tagId: a.tag.id, availableCents: 75 }],
+  });
+  await addBatch([sample(b.account.id, { amountCents: 999, cleared: true, lines: [{ envelopeId: "category", amountCents: 999 }] })], "b");
+  expect(await ledger.getBalances("a")).toEqual(before);
+  expect(await ledger.getBalances("b")).toEqual({
+    accounts: [{ accountId: b.account.id, balanceCents: 999, clearedBalanceCents: 999 }],
+    categories: [{ envelopeId: "category", balanceCents: 999 }], availableCents: 0,
+    availableByTag: [{ tagId: b.tag.id, availableCents: 0 }],
+  });
+  await unchanged(() => actions.getBalances(), null);
+});
+
+it("calculates exact sums even when intermediate totals exceed the safe integer range", async () => {
+  const { account } = await seed();
+  const max = Number.MAX_SAFE_INTEGER;
+  for (const amount of [max, max, -max]) {
+    await addTransaction(sample(account.id, { amountCents: amount, lines: [{ envelopeId: null, amountCents: amount }] }));
+  }
+  expect(await ledger.getBalances("a")).toMatchObject({ availableCents: max, accounts: [{ balanceCents: max }] });
+  await addTransaction(sample(account.id, { amountCents: 1, lines: [{ envelopeId: null, amountCents: 1 }] }));
+  await expect(ledger.getBalances("a")).rejects.toThrow("supported whole-cent range");
+});
