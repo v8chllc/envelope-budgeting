@@ -17,8 +17,10 @@ const transaction: Transaction = {
   lines: [{ transactionId: "expense", position: 0, envelopeId: "groceries", amountCents: -1250 }],
 };
 const props: TransactionsProps = {
-  accounts: [{ id: "checking", name: "Example Checking" }, { id: "savings", name: "Example Savings" }],
+  accounts: [{ id: "checking", name: "Example Checking", tagId: "tag" }, { id: "savings", name: "Example Savings", tagId: null }],
   tags: [{ id: "tag", name: "Example tag" }],
+  recorded: {},
+  batchEdits: {},
   categories: [{ id: "groceries", path: "Food › Groceries" }],
   batches: [{ id: "batch", userId: "synthetic-user", createdAt: new Date("2026-12-18"), undoneAt: null, undoBlocked: false }],
   transactions: [transaction, { ...transaction, id: "transfer", date: "2026-12-20", kind: "transfer",
@@ -81,7 +83,7 @@ it("edits signed expense amounts, preserves drafts and shows operation refusal w
   const amount = [...form.querySelectorAll("input")].find((input) => input.parentElement?.textContent === "Amount")!;
   await change(amount, "-15.00");
   await click(button("Save"));
-  expect(container.querySelector('[role="alert"]')?.textContent).toContain("Transaction lines must sum to the amount. Nothing was saved.");
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("The lines add up to $12.50, not the amount $15.00. Nothing was saved.");
   expect(container.querySelector("tbody")?.textContent).toContain("−$12.50");
   expect(amount.value).toBe("-15.00");
   await change(form.querySelector('input[aria-label="Line 1 amount"]')!, "-15.00");
@@ -100,7 +102,7 @@ it("edits a transfer without category lines, shows a missing-account refusal, th
   await click(container.querySelector('button[aria-label="Edit Example Move"]')!);
   const form = container.querySelector('form[aria-label="Edit transaction"]')!;
   expect(form.querySelector('[aria-label="Split lines"]')).toBeNull();
-  const other = [...form.querySelectorAll("select")].find((select) => select.parentElement?.textContent?.startsWith("Other account"))!;
+  const other = [...form.querySelectorAll("select")].find((select) => select.parentElement?.textContent?.startsWith("To account"))!;
   await change(other, "");
   await click(button("Save"));
   expect(operations.editTransaction).toHaveBeenLastCalledWith("transfer", expect.objectContaining({ otherAccountId: null, lines: [] }));
@@ -189,4 +191,18 @@ it("keeps edits and batch actions disabled until a suspended refresh delivers th
   const reopened = container.querySelector('form[aria-label="Edit transaction"]')!;
   expect([...reopened.querySelectorAll("input")].find((input) => input.parentElement?.textContent === "Amount")?.value).toBe("-15.00");
   expect(reopened.querySelector<HTMLInputElement>('input[aria-label="Line 1 amount"]')?.value).toBe("-15.00");
+});
+
+it("names an edited member in an undo refusal even when that member was deleted", async () => {
+  operations.undoBatch.mockResolvedValue({ error: "This batch cannot be undone because its transactions have changed." });
+  await act(async () => root.render(<TransactionsView {...props} batchEdits={{
+    batch: { id: "deleted", payee: "Example Deleted Payee", date: "2026-12-12", at: new Date("2026-12-22T15:00:00Z") },
+  }} />));
+  await click(button("Batch 1"));
+  await click(button("Undo batch"));
+  await click(button("Undo batch", container.querySelector("dialog")!));
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+    "This batch can’t be undone because a transaction in it was edited: Example Deleted Payee, Dec 12. Nothing changed.",
+  );
+  expect(container.querySelector("tbody")?.textContent).not.toContain("Edited");
 });

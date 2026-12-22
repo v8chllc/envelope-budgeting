@@ -371,7 +371,7 @@ export async function addTransaction(userId: string, input: TransactionInput, ac
   });
 }
 
-function protectedChange(before: TransactionSnapshot, after: Prepared) {
+export function protectedChange(before: TransactionSnapshot, after: Prepared) {
   return before.amountCents !== after.amountCents || before.accountId !== after.accountId ||
     before.otherAccountId !== after.otherAccountId || before.date !== after.date || before.kind !== after.kind ||
     before.lines.length !== after.lines.length || before.lines.some((line, position) =>

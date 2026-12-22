@@ -1,17 +1,19 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { money } from "@/lib/run-format";
+import { money, transactionDate } from "@/lib/run-format";
 import { undoBatch } from "@/server/ledger-operations";
-import { alertStyle, deleteButton, secondaryButton } from "../settings/form-styles";
+import { alertStyle, deleteButton, secondaryButton } from "./styles";
 import type { TransactionsProps } from "./transactions-view";
 
-export function BatchPanel({ batch, number, transactions, accounts, refreshing, onDone }: {
+export function BatchPanel({ batch, number, transactions, accounts, refreshing, editedMember, onRefused, onDone }: {
   batch: TransactionsProps["batches"][number];
   number: number;
   transactions: TransactionsProps["transactions"];
   accounts: TransactionsProps["accounts"];
   refreshing: boolean;
+  editedMember?: TransactionsProps["batchEdits"][string];
+  onRefused: () => void;
   onDone: () => void;
 }) {
   const rows = transactions.filter((row) => row.batchId === batch.id);
@@ -40,7 +42,10 @@ export function BatchPanel({ batch, number, transactions, accounts, refreshing, 
       const result = await undoBatch(batch.id);
       close();
       if (result && "ok" in result) onDone();
-      else setFailure((result ? result.error : "This batch is no longer available.") + " Nothing changed.");
+      else if (result?.error === "This batch cannot be undone because its transactions have changed." && editedMember) {
+        onRefused();
+        setFailure(`This batch can’t be undone because a transaction in it was edited: ${editedMember.payee || "Unnamed transaction"}, ${transactionDate(editedMember.date)}. Nothing changed.`);
+      } else setFailure((result ? result.error : "This batch is no longer available.") + " Nothing changed.");
     } catch {
       close();
       setFailure("Unable to undo this batch. Please try again.");
@@ -50,20 +55,20 @@ export function BatchPanel({ batch, number, transactions, accounts, refreshing, 
     }
   }
 
-  return <section className="my-4 rounded-lg border border-slate-200 bg-white p-5 text-sm">
-    <div className="flex flex-wrap items-start justify-between gap-3">
+  return <section className="space-y-3 rounded-lg border border-gray-200 bg-white px-5 py-4 text-sm">
+    <div className="flex flex-wrap items-center justify-between gap-4">
       <div><h2 className="font-semibold">Batch {number} · {rows[0]?.source === "mcp" ? "MCP import" : "Import batch"}</h2>
-        <p className="mt-1 text-slate-500">Imported {new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short", timeZone: "America/Chicago" }).format(batch.createdAt)} · {description} · net {net > 0 ? "+" : ""}{money(net)}</p>
+        <p className="mt-0.5 text-gray-500">Imported {new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeZone: "America/Chicago" }).format(batch.createdAt)} at {new Intl.DateTimeFormat("en-US", { timeStyle: "short", timeZone: "America/Chicago" }).format(batch.createdAt)} · {description} · net {net > 0 ? "+" : ""}{money(net)}</p>
       </div>
       <button className={secondaryButton} type="button" disabled={pending || refreshing} onClick={() => { setFailure(""); setConfirming(true); }}>Undo batch</button>
     </div>
-    {failure ? <p role="alert" className={alertStyle}>{failure}</p> : <p className="mt-3 text-slate-500">{batch.undoneAt ? "This batch has already been undone." : `Undo removes all ${rows.length} remaining transactions and records the undo in the change log.`}</p>}
-    {confirming && <dialog ref={modal} aria-labelledby={title} className="fixed m-auto w-[calc(100%-2rem)] max-w-md rounded-lg border border-slate-200 bg-white p-5 text-sm shadow-lg backdrop:bg-slate-900/50" onCancel={(event) => {
+    {failure ? <p role="alert" className={alertStyle}>{failure}</p> : <p className="text-gray-500">{batch.undoneAt ? "This batch has already been undone." : `Undo removes all ${rows.length} transactions and records the undo in the change log.`}</p>}
+    {confirming && <dialog ref={modal} aria-labelledby={title} className="fixed m-auto w-[calc(100%-2rem)] max-w-md rounded-lg border border-gray-200 bg-white p-5 text-sm shadow-lg backdrop:bg-black/50" onCancel={(event) => {
       event.preventDefault();
       if (!busy.current) close();
     }}>
-      <h2 id={title} className="text-lg font-semibold">Undo Batch {number}?</h2>
-      <p className="mt-2 text-slate-600">This removes the batch’s {description} and records the undo in the change log.</p>
+      <h2 id={title} className="text-xl font-semibold">Undo Batch {number}?</h2>
+      <p className="mt-1 text-base text-gray-600">This removes the batch’s {rows.length} transactions{names.length ? " from " + names.join(" and ") : ""} and records the undo in the change log.</p>
       <div className="mt-3 flex gap-2">
         <button className={deleteButton} type="button" disabled={pending} onClick={() => void undo()}>Undo batch</button>
         <button className={secondaryButton} type="button" disabled={pending} onClick={close} autoFocus>Cancel</button>
