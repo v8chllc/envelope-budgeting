@@ -13,3 +13,6 @@ next-env.d.ts
 *.backup
 .DS_Store
 .vercel/
+playwright/.auth/
+test-results/
+playwright-report/

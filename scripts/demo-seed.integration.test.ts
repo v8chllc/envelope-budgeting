@@ -1,0 +1,76 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { Pool } from "pg";
+import { afterAll, expect, it } from "vitest";
+import { localTestDatabaseUrl } from "../tests/support/local-test-db";
+import { syntheticServerEnv } from "../tests/support/browser-env";
+
+const databaseUrl = localTestDatabaseUrl(process.env.TEST_DATABASE_URL);
+const pool = new Pool({ connectionString: databaseUrl });
+const exec = promisify(execFile);
+
+async function seed(overrides: Record<string, string> = {}) {
+  try {
+    const result = await exec(process.execPath, ["--conditions=react-server", "--import", "tsx", "scripts/seed-demo.mts"], {
+      env: { ...syntheticServerEnv(databaseUrl), ...overrides },
+    });
+    return { code: 0, stderr: result.stderr };
+  } catch (error) {
+    const failure = error as { code: number; stderr: string };
+    return { code: failure.code, stderr: failure.stderr };
+  }
+}
+
+async function snapshot() {
+  const queries = [
+    "select name from folder order by name",
+    "select name from envelope order by name",
+    `select card.name, case when run.id is null then 'Upload'
+      when run.balance_cents <> coalesce(sum(run_row.amount_cents) filter (where run_row.open), 0) then 'Reconcile'
+      when count(*) filter (where run_row.open and run_row.envelope_id is null) > 0 then 'Categorize'
+      when run.done_at is not null then 'Done' else 'Split ready' end as step
+      from card left join run on run.card_id = card.id left join run_row on run_row.run_id = run.id
+      group by card.name, run.id order by card.name`,
+    "select text from payee_mapping order by text",
+    "select text from transaction_note order by text",
+    "select count(*)::int as count from run_row",
+  ];
+  return Promise.all(queries.map(async (query) => (await pool.query(query)).rows));
+}
+
+afterAll(async () => {
+  await pool.query("TRUNCATE run_row, run, card, payee_mapping, transaction_note, envelope, folder");
+  await pool.end();
+});
+
+it("replaces the budget with the same synthetic data and all four card states on every seed", async () => {
+  expect(await seed()).toEqual({ code: 0, stderr: "" });
+  const first = await snapshot();
+  expect(first).toEqual([
+    [{ name: "Food" }, { name: "Home" }],
+    [{ name: "Dining" }, { name: "Groceries" }, { name: "Supplies" }, { name: "Travel" }],
+    [
+      { name: "Demo Categorize", step: "Categorize" }, { name: "Demo Done", step: "Done" },
+      { name: "Demo Reconcile", step: "Reconcile" }, { name: "Demo Upload", step: "Upload" },
+    ],
+    [{ text: "Example Cafe" }, { text: "Example Market" }],
+    [{ text: "Example Cafe" }, { text: "Example Market" }],
+    [{ count: 6 }],
+  ]);
+  await pool.query("insert into card (id, name, format) values ('extra', 'Example extra', 'amex')");
+  expect(await seed({ PGHOST: "invalid", PGDATABASE: "wrong", PGPORT: "1" })).toEqual({ code: 0, stderr: "" });
+  expect(await snapshot()).toEqual(first);
+});
+
+it.each([
+  ["postgresql://synthetic:synthetic@remote.example.invalid/envelope_budgeting_test", "loopback host"],
+  ["postgresql://synthetic:synthetic@127.0.0.1/other", "name envelope_budgeting_dev or envelope_budgeting_test"],
+  [databaseUrl + "?host=remote.example.invalid", "without query parameters"],
+])("refuses unsafe database targets without writing", async (target, reason) => {
+  expect(await seed()).toEqual({ code: 0, stderr: "" });
+  const before = await snapshot();
+  const result = await seed({ DATABASE_URL: target });
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain(reason);
+  expect(await snapshot()).toEqual(before);
+});

@@ -34,7 +34,7 @@ merge_method: rebase
 required_gates:
   - CI workflow must pass on the pull request head (gh pr checks <number>)
 review_capability: consensus-review
-journey: none
+journey: "automated: mise exec -- pnpm test:e2e"
 quality_commands:
   - mise exec -- pnpm lint
   - mise exec -- pnpm typecheck

@@ -12,7 +12,9 @@
     "test:integration": "vitest run --no-file-parallelism .integration.test",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
-    "seed:categories": "node --import tsx scripts/seed-categories.mts"
+    "seed:categories": "node --import tsx scripts/seed-categories.mts",
+    "seed:demo": "node --conditions=react-server --import tsx scripts/seed-demo.mts",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@better-auth/drizzle-adapter": "1.7.6",
@@ -28,6 +30,7 @@
     "zod": "4.6.5"
   },
   "devDependencies": {
+    "@playwright/test": "1.66.1",
     "@tailwindcss/postcss": "4.3.3",
     "@types/node": "24.13.3",
     "@types/pg": "8.23.1",
