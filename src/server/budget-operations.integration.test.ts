@@ -210,6 +210,11 @@ describe.sequential("authenticated settings operations", () => {
     const [tag] = (await ledger.getTags())!;
     await ledger.addAccount({ name: "Example account", kind: "cash", tagId: tag.id });
     const [account] = (await ledger.getAccounts())!;
+    const input = { accountId: account.id, kind: "income" as const, date: "2026-12-21", payee: "Example", amountCents: 100,
+      lines: [{ envelopeId: groceries.id, amountCents: 100 }], source: "manual" };
+    const result = await ledger.saveBatch([input]);
+    if (!result || !("batchId" in result)) throw new Error("Expected batch");
+    const { batchId, transactionIds: [transactionId] } = result;
     if (mode === "anonymous") state.headers = new Headers();
     if (mode === "invalid") state.headers = new Headers({ cookie: "better-auth.session_token=invalid" });
     if (mode === "expired") await pool.query('update "session" set expires_at = now() - interval \'1 day\'');
@@ -221,6 +226,9 @@ describe.sequential("authenticated settings operations", () => {
       () => ledger.deleteAccount(account.id), () => ledger.addTag({ name: "New tag" }), () => ledger.editTag(tag.id, { name: "Changed" }),
       () => ledger.deleteTag(tag.id), () => ledger.setAccountTag(account.id, null), () => ledger.setCategoryTag(groceries.id, tag.id, true),
       () => ledger.setCardDefaults(card.id, { accountId: account.id, tagId: tag.id }),
+      () => ledger.getTransactions(), () => ledger.getTransaction(transactionId), () => ledger.getBatches(), () => ledger.getBatch(batchId), () => ledger.getChangeLog(),
+      () => ledger.addTransaction(input), () => ledger.editTransaction(transactionId, input), () => ledger.deleteTransaction(transactionId),
+      () => ledger.saveBatch([input]), () => ledger.undoBatch(batchId),
       () => addFolder({ name: "New", parentFolderId: null }), () => editFolder(food.id, { name: "Changed", parentFolderId: null }), () => deleteFolder(home.id),
       () => addEnvelope({ name: "New", folderId: null }), () => editEnvelope(groceries.id, { name: "Changed", folderId: home.id }), () => deleteEnvelope(groceries.id),
       () => addCard({ name: "New", format: "chase" }), () => editCard(card.id, { name: "Changed", format: "chase" }), () => deleteCard(card.id),

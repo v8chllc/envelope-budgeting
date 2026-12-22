@@ -1,7 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { and, eq, or, sql } from "drizzle-orm";
-import { budgetAccount, card, categoryTag, envelope, ledgerTransaction, tag, transactionLine } from "../db/budget-schema";
+import { budgetAccount, card, categoryTag, changeLog, envelope, importBatch, ledgerTransaction, tag, transactionLine } from "../db/budget-schema";
 import { normalizeName } from "../lib/budget-name";
 import { compareNames } from "../lib/budget-tree";
 import { getDatabase } from "./database";
@@ -198,12 +198,249 @@ export async function deleteTag(userId: string, id: string, actor = userActor(us
     }
     const transactions = await tx.select().from(ledgerTransaction).where(and(eq(ledgerTransaction.userId, userId), eq(ledgerTransaction.tagId, id)));
     for (const row of transactions) {
-      const lines = await tx.select().from(transactionLine).where(eq(transactionLine.transactionId, row.id)).orderBy(transactionLine.position);
+      const lines = await readLines(tx, row.id);
       const [after] = await tx.update(ledgerTransaction).set({ tagId: null }).where(eq(ledgerTransaction.id, row.id)).returning();
       await appendChange(tx, userId, actor, { entity: "transaction", entityId: row.id, batchId: row.batchId, before: { ...row, lines }, after: { ...after, lines } });
     }
     await tx.delete(tag).where(eq(tag.id, id));
     await appendChange(tx, userId, actor, { entity: "tag", entityId: id, before, after: null });
     return { ok: true };
+  });
+}
+
+export type TransactionLineInput = { envelopeId: string | null; amountCents: number };
+type TransactionFields = {
+  accountId: string;
+  otherAccountId?: string | null;
+  kind: typeof ledgerTransaction.$inferInsert.kind;
+  date: string;
+  payee: string;
+  amountCents: number;
+  cleared?: boolean;
+  notes?: string;
+  tagId?: string | null;
+  lines: TransactionLineInput[];
+};
+export type TransactionInput = TransactionFields & { source: string; sourceId?: string | null };
+export type TransactionEdit = TransactionFields & { source?: string; sourceId?: string | null };
+type LedgerRow = typeof ledgerTransaction.$inferSelect;
+type TransactionSnapshot = LedgerRow & { lines: (typeof transactionLine.$inferSelect)[] };
+type Prepared = Omit<LedgerRow, "id" | "userId" | "batchId"> & { lines: TransactionLineInput[] };
+type Refusal = { error: string } | null;
+type TransactionCreateResult = { ok: true; id: string } | Refusal;
+type BatchCreateResult = { ok: true; batchId: string; transactionIds: string[] } | Refusal;
+
+function validDate(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith("0000-")) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+function validText(value: unknown): value is string {
+  return typeof value === "string" && !value.includes("\0");
+}
+
+async function readLines(tx: LedgerWriteTransaction, id: string) {
+  return tx.select().from(transactionLine).where(eq(transactionLine.transactionId, id)).orderBy(transactionLine.position);
+}
+
+async function withLines(tx: LedgerWriteTransaction, row: LedgerRow): Promise<TransactionSnapshot> {
+  return { ...row, lines: await readLines(tx, row.id) };
+}
+
+async function findTransaction(tx: LedgerWriteTransaction, userId: string, id: unknown) {
+  if (typeof id !== "string") return undefined;
+  const [row] = await tx.select().from(ledgerTransaction).where(and(eq(ledgerTransaction.userId, userId), eq(ledgerTransaction.id, id)));
+  return row;
+}
+
+async function findBatch(tx: LedgerWriteTransaction, userId: string, id: unknown) {
+  if (typeof id !== "string") return undefined;
+  const [row] = await tx.select().from(importBatch).where(and(eq(importBatch.userId, userId), eq(importBatch.id, id)));
+  return row;
+}
+
+async function readLedger<T>(action: (tx: LedgerWriteTransaction) => Promise<T>): Promise<T> {
+  return getDatabase().transaction(async (tx) => {
+    await tx.execute(sql`set transaction isolation level repeatable read, read only`);
+    return action(tx);
+  });
+}
+export async function getTransactions(userId: string) {
+  return readLedger(async (tx) => {
+    const rows = await tx.select().from(ledgerTransaction).where(eq(ledgerTransaction.userId, userId));
+    const transactions: TransactionSnapshot[] = [];
+    for (const row of rows) transactions.push(await withLines(tx, row));
+    return transactions;
+  });
+}
+export async function getTransaction(userId: string, id: string) {
+  return readLedger(async (tx) => {
+    const row = await findTransaction(tx, userId, id);
+    return row ? withLines(tx, row) : null;
+  });
+}
+export async function getBatches(userId: string) {
+  return getDatabase().select().from(importBatch).where(eq(importBatch.userId, userId));
+}
+export async function getBatch(userId: string, id: string) {
+  return readLedger(async (tx) => await findBatch(tx, userId, id) ?? null);
+}
+export async function getChangeLog(userId: string) {
+  return getDatabase().select().from(changeLog).where(eq(changeLog.userId, userId)).orderBy(changeLog.at, changeLog.id);
+}
+
+async function prepareTransaction(tx: LedgerWriteTransaction, userId: string, input: TransactionEdit, before?: LedgerRow): Promise<{ value: Prepared } | Refusal> {
+  if (!input || !["expense", "income", "transfer", "adjustment"].includes(input.kind)) return { error: "Choose a transaction kind." };
+  const account = await findAccount(tx, userId, input.accountId);
+  if (!account) return null;
+  if (!validDate(input.date)) return { error: "Choose a valid date." };
+  if (!Number.isSafeInteger(input.amountCents)) return { error: "Enter an amount in whole cents." };
+  if (!validText(input.payee)) return { error: "Enter a valid payee." };
+  const notes = input.notes === undefined ? before?.notes ?? "" : input.notes;
+  if (!validText(notes)) return { error: "Enter valid notes." };
+  const cleared = input.cleared === undefined ? before?.cleared ?? false : input.cleared;
+  if (typeof cleared !== "boolean") return { error: "Choose a valid cleared status." };
+  const source = input.source === undefined ? before?.source : input.source;
+  const sourceId = input.sourceId === undefined ? before?.sourceId ?? null : input.sourceId;
+  if (!validText(source) || !source.trim() || (sourceId !== null && !validText(sourceId))) return { error: "Enter a valid source." };
+  if (before && (source !== before.source || sourceId !== before.sourceId)) return { error: "A saved transaction's source cannot be changed." };
+  const tagId = input.tagId === undefined ? (before ? before.tagId : account.tagId) : input.tagId;
+  if (tagId !== null && !await findTag(tx, userId, tagId)) return null;
+  const otherAccountId = input.otherAccountId ?? null;
+  if (!Array.isArray(input.lines)) return { error: "Enter transaction lines." };
+  if (input.kind === "transfer") {
+    if (otherAccountId === null || otherAccountId === account.id) return { error: "Choose another account for the transfer." };
+    if (!await findAccount(tx, userId, otherAccountId)) return null;
+    if (input.lines.length) return { error: "A transfer cannot have category lines." };
+  } else {
+    if (otherAccountId !== null) return { error: "Only a transfer can name another account." };
+    let sum = BigInt(0);
+    for (const line of input.lines) {
+      if (!line || !Number.isSafeInteger(line.amountCents)) return { error: "Enter line amounts in whole cents." };
+      if (line.envelopeId !== null) {
+        if (typeof line.envelopeId !== "string") return { error: "Choose a valid category." };
+        const [category] = await tx.select({ id: envelope.id }).from(envelope).where(eq(envelope.id, line.envelopeId));
+        if (!category) return { error: "Choose a valid category." };
+      }
+      sum += BigInt(line.amountCents);
+    }
+    if (sum !== BigInt(input.amountCents)) return { error: "Transaction lines must sum to the amount." };
+  }
+  return {
+    value: {
+      accountId: account.id, otherAccountId, kind: input.kind, date: input.date, payee: input.payee,
+      amountCents: input.amountCents, cleared, notes, tagId, source, sourceId,
+      lines: input.lines.map(({ envelopeId, amountCents }) => ({ envelopeId, amountCents })),
+    },
+  };
+}
+
+async function saveLines(tx: LedgerWriteTransaction, id: string, lines: TransactionLineInput[]) {
+  if (!lines.length) return [];
+  return tx.insert(transactionLine).values(lines.map((line, position) => ({ transactionId: id, position, ...line }))).returning();
+}
+
+async function createTransaction(tx: LedgerWriteTransaction, userId: string, actor: LedgerActor, prepared: Prepared, batchId: string | null) {
+  const { lines, ...values } = prepared;
+  const [row] = await tx.insert(ledgerTransaction).values({ id: randomUUID(), userId, batchId, ...values }).returning();
+  const storedLines = await saveLines(tx, row.id, lines);
+  await appendChange(tx, userId, actor, { entity: "transaction", entityId: row.id, batchId, before: null, after: { ...row, lines: storedLines } });
+  return row.id;
+}
+
+async function transactionWrite<T>(action: (tx: LedgerWriteTransaction) => Promise<T>): Promise<T | { error: string }> {
+  try {
+    return await writeLedger(action);
+  } catch (error) {
+    if (databaseCode(error) === "23505") return { error: "A transaction with that source ID already exists on the account." };
+    throw new Error("Unable to update the transaction ledger.");
+  }
+}
+
+export async function addTransaction(userId: string, input: TransactionInput, actor = userActor(userId)): Promise<TransactionCreateResult> {
+  return transactionWrite(async (tx) => {
+    const prepared = await prepareTransaction(tx, userId, input);
+    if (!prepared || "error" in prepared) return prepared;
+    const id = await createTransaction(tx, userId, actor, prepared.value, null);
+    return { ok: true as const, id };
+  });
+}
+
+function protectedChange(before: TransactionSnapshot, after: Prepared) {
+  return before.amountCents !== after.amountCents || before.accountId !== after.accountId ||
+    before.otherAccountId !== after.otherAccountId || before.date !== after.date || before.kind !== after.kind ||
+    before.lines.length !== after.lines.length || before.lines.some((line, position) =>
+      line.envelopeId !== after.lines[position].envelopeId || line.amountCents !== after.lines[position].amountCents);
+}
+
+export async function editTransaction(userId: string, id: string, input: TransactionEdit, actor = userActor(userId)): Promise<Result> {
+  return transactionWrite(async (tx) => {
+    const row = await findTransaction(tx, userId, id);
+    if (!row) return null;
+    const before = await withLines(tx, row);
+    const prepared = await prepareTransaction(tx, userId, input, row);
+    if (!prepared || "error" in prepared) return prepared;
+    const { lines, ...values } = prepared.value;
+    const blockUndo = row.batchId && protectedChange(before, prepared.value);
+    const [after] = await tx.update(ledgerTransaction).set(values).where(eq(ledgerTransaction.id, id)).returning();
+    await tx.delete(transactionLine).where(eq(transactionLine.transactionId, id));
+    const storedLines = await saveLines(tx, id, lines);
+    await appendChange(tx, userId, actor, { entity: "transaction", entityId: id, batchId: row.batchId, before, after: { ...after, lines: storedLines } });
+    if (blockUndo && row.batchId) {
+      const batch = await findBatch(tx, userId, row.batchId);
+      if (!batch) throw new Error("Missing transaction batch.");
+      if (!batch.undoBlocked) {
+        const [updated] = await tx.update(importBatch).set({ undoBlocked: true }).where(eq(importBatch.id, batch.id)).returning();
+        await appendChange(tx, userId, actor, { entity: "batch", entityId: batch.id, batchId: batch.id, before: batch, after: updated });
+      }
+    }
+    return { ok: true as const };
+  });
+}
+
+async function removeTransaction(tx: LedgerWriteTransaction, userId: string, actor: LedgerActor, row: LedgerRow) {
+  const before = await withLines(tx, row);
+  await tx.delete(ledgerTransaction).where(eq(ledgerTransaction.id, row.id));
+  await appendChange(tx, userId, actor, { entity: "transaction", entityId: row.id, batchId: row.batchId, before, after: null });
+}
+
+export async function deleteTransaction(userId: string, id: string, actor = userActor(userId)): Promise<Result> {
+  return transactionWrite(async (tx) => {
+    const row = await findTransaction(tx, userId, id);
+    if (!row) return null;
+    await removeTransaction(tx, userId, actor, row);
+    return { ok: true as const };
+  });
+}
+
+export async function saveBatch(userId: string, inputs: TransactionInput[], actor = userActor(userId)): Promise<BatchCreateResult> {
+  return transactionWrite(async (tx) => {
+    if (!Array.isArray(inputs) || !inputs.length) return { error: "Enter at least one transaction." };
+    const prepared: Prepared[] = [];
+    for (const input of inputs) {
+      const result = await prepareTransaction(tx, userId, input);
+      if (!result || "error" in result) return result;
+      prepared.push(result.value);
+    }
+    const [batch] = await tx.insert(importBatch).values({ id: randomUUID(), userId }).returning();
+    await appendChange(tx, userId, actor, { entity: "batch", entityId: batch.id, batchId: batch.id, before: null, after: batch });
+    const transactionIds: string[] = [];
+    for (const input of prepared) transactionIds.push(await createTransaction(tx, userId, actor, input, batch.id));
+    return { ok: true as const, batchId: batch.id, transactionIds };
+  });
+}
+
+export async function undoBatch(userId: string, id: string, actor = userActor(userId)): Promise<Result> {
+  return transactionWrite(async (tx) => {
+    const batch = await findBatch(tx, userId, id);
+    if (!batch) return null;
+    if (batch.undoneAt) return { error: "This batch has already been undone." };
+    if (batch.undoBlocked) return { error: "This batch cannot be undone because its transactions have changed." };
+    const rows = await tx.select().from(ledgerTransaction).where(and(eq(ledgerTransaction.userId, userId), eq(ledgerTransaction.batchId, id)));
+    for (const row of rows) await removeTransaction(tx, userId, actor, row);
+    const [after] = await tx.update(importBatch).set({ undoneAt: new Date() }).where(eq(importBatch.id, id)).returning();
+    await appendChange(tx, userId, actor, { entity: "batch", entityId: id, batchId: id, before: batch, after });
+    return { ok: true as const };
   });
 }
