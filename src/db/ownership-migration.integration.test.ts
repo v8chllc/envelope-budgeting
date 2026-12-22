@@ -9,7 +9,8 @@ import { localTestDatabaseUrl } from "../../tests/support/local-test-db";
 const pool = new Pool({ connectionString: localTestDatabaseUrl(process.env.TEST_DATABASE_URL) });
 const db = drizzle(pool);
 const config = { migrationsFolder: "drizzle" };
-const migrations = readMigrationFiles(config);
+const migrations = readMigrationFiles(config).slice(0, 6);
+const migrateOwnership = () => new PgDialect().migrate(migrations, db._.session as unknown as Parameters<PgDialect["migrate"]>[1], config);
 const tables = ["folder", "envelope", "card", "payee_mapping", "transaction_note"];
 
 async function resetSchema() {
@@ -52,7 +53,7 @@ async function snapshot() {
 
 it("backfills every existing row, rejects unknown users and accepts legacy writes", async () => {
   await addUser("owner");
-  await migrate(db, config);
+  await migrateOwnership();
   for (const table of tables) {
     expect((await pool.query(`select user_id from ${table}`)).rows).toEqual([{ user_id: "owner" }]);
     await expect(pool.query(`update ${table} set user_id = 'missing'`)).rejects.toMatchObject({ code: "23503" });
@@ -74,7 +75,7 @@ it("backfills every existing row, rejects unknown users and accepts legacy write
 it.each([0, 2])("rolls back schema, data and migration journal with %s users", async (count) => {
   for (let i = 0; i < count; i++) await addUser("owner" + i);
   const before = await snapshot();
-  await expect(migrate(db, config)).rejects.toMatchObject({
+  await expect(migrateOwnership()).rejects.toMatchObject({
     cause: { message: `Budget ownership backfill requires exactly one user; found ${count}` },
   });
   expect(await snapshot()).toEqual(before);
@@ -88,7 +89,7 @@ it("waits for a legacy budget writer before acquiring table locks", async () => 
     await writer.query("BEGIN");
     await writer.query("select pg_advisory_xact_lock(169883, 2)");
     await writer.query("select id from folder where id = 'folder'");
-    migration = migrate(db, config);
+    migration = migrateOwnership();
     // Observe the waiting migration before allowing the legacy category write.
     await expect.poll(async () => {
       const result = await pool.query(`
@@ -115,7 +116,7 @@ it.each(["folder", "payee_mapping", "transaction_note", "card"])("lets a legacy 
     await reader.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
     await reader.query("SET LOCAL lock_timeout = '1s'");
     await reader.query(`select id from "${firstTable}"`);
-    migration = migrate(db, config);
+    migration = migrateOwnership();
     await expect.poll(async () => {
       const result = await pool.query(`
         select count(*)::int as waiting from pg_locks

@@ -4,7 +4,7 @@ import { user } from "../src/db/auth-schema";
 import { addCard, addEnvelope, addFolder, getBudgetTree, getCards } from "../src/server/budget-operations-db";
 import { addNote } from "../src/server/category-rules-db";
 import { getReconcile, loadRun, markRunDone, setRowEnvelope, setRowOpen } from "../src/server/run-operations-db";
-import { getDatabase } from "../src/server/database";
+import { writeLedger } from "../src/server/ledger-write";
 import { getServerConfig } from "../src/server/env";
 import { demoDatabaseUrl } from "./demo-database";
 
@@ -19,11 +19,22 @@ export async function seedDemo() {
   if (config.AUTH_EMAIL_ALLOWLIST.size !== 1 || !email?.endsWith(".invalid")) {
     throw new Error("Demo seed requires one synthetic allowlisted address.");
   }
-  const database = getDatabase();
-  await database.insert(user).values({ id: randomUUID(), name: "Demo owner", email }).onConflictDoNothing({ target: user.email });
-  const [owner] = await database.select({ id: user.id }).from(user).where(eq(user.email, email));
-  const userId = owner.id;
-  await getDatabase().execute(sql`TRUNCATE run_row, run, card, payee_mapping, transaction_note, envelope, folder`);
+  const userId = await writeLedger(async (tx) => {
+    // The existing demo covers card runs only. Refuse to remove any ledger
+    // references or defaults while replacing those fixtures.
+    const result = await tx.execute<{ used: boolean }>(sql`
+      select exists(select 1 from category_tag)
+        or exists(select 1 from transaction_line where envelope_id is not null)
+        or exists(select 1 from card where default_account_id is not null or default_tag_id is not null)
+        as used
+    `);
+    if (result.rows[0].used) throw new Error("Demo seed cannot replace categories or cards used by the ledger.");
+    await tx.insert(user).values({ id: randomUUID(), name: "Demo owner", email }).onConflictDoNothing({ target: user.email });
+    const [owner] = await tx.select({ id: user.id }).from(user).where(eq(user.email, email));
+    // Delete categories so restrictive ledger FKs remain a safety backstop.
+    await tx.execute(sql`delete from run_row; delete from run; delete from card; delete from payee_mapping; delete from transaction_note; delete from envelope; delete from folder`);
+    return owner.id;
+  });
 
   for (const name of ["Food", "Home"]) {
     requireSuccess(await addFolder(userId, { name, parentFolderId: null }));
