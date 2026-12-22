@@ -181,8 +181,10 @@ retain their current lookup contract pending the separate owner-scoping
 change. Tag links and ledger contributions to category balances are restricted
 to the caller's owner.
 
-The existing card-run demo seed refuses to reset categories or cards linked
-to ledger data or with ledger defaults. It does not seed or erase the ledger.
+The demo seed truncates budget and ledger tables together, including the
+change log, then loads synthetic card runs, accounts, tags, card defaults,
+transactions and an import batch. It preserves authentication and accepts
+only the loopback demo development and test databases.
 
 ## Reconcile
 

@@ -4,6 +4,7 @@ import { user } from "../src/db/auth-schema";
 import { addCard, addEnvelope, addFolder, getBudgetTree, getCards } from "../src/server/budget-operations-db";
 import { addNote } from "../src/server/category-rules-db";
 import { getReconcile, loadRun, markRunDone, setRowEnvelope, setRowOpen } from "../src/server/run-operations-db";
+import { addAccount, addTag, addTransaction, getAccounts, getTags, saveBatch, setCardDefaults, setCategoryTag } from "../src/server/ledger-operations-db";
 import { writeLedger } from "../src/server/ledger-write";
 import { getServerConfig } from "../src/server/env";
 import { demoDatabaseUrl } from "./demo-database";
@@ -20,19 +21,13 @@ export async function seedDemo() {
     throw new Error("Demo seed requires one synthetic allowlisted address.");
   }
   const userId = await writeLedger(async (tx) => {
-    // The existing demo covers card runs only. Refuse to remove any ledger
-    // references or defaults while replacing those fixtures.
-    const result = await tx.execute<{ used: boolean }>(sql`
-      select exists(select 1 from category_tag)
-        or exists(select 1 from transaction_line where envelope_id is not null)
-        or exists(select 1 from card where default_account_id is not null or default_tag_id is not null)
-        as used
-    `);
-    if (result.rows[0].used) throw new Error("Demo seed cannot replace categories or cards used by the ledger.");
     await tx.insert(user).values({ id: randomUUID(), name: "Demo owner", email }).onConflictDoNothing({ target: user.email });
     const [owner] = await tx.select({ id: user.id }).from(user).where(eq(user.email, email));
-    // Delete categories so restrictive ledger FKs remain a safety backstop.
-    await tx.execute(sql`delete from run_row; delete from run; delete from card; delete from payee_mapping; delete from transaction_note; delete from envelope; delete from folder`);
+    // The validated demo database may contain ledger references and append-only
+    // logs. Reset every budget table together, without cascading into auth.
+    await tx.execute(sql`truncate change_log, transaction_line, ledger_transaction, import_batch,
+      category_tag, run_row, run, card, payee_mapping, transaction_note,
+      envelope, folder, budget_account, tag`);
     return owner.id;
   });
 
@@ -71,4 +66,56 @@ export async function seedDemo() {
   }
   requireSuccess(await addNote(userId, { text: "Example Market", amount: "25.00", date: "2026-11-01", envelopeId: groceries }));
   requireSuccess(await addNote(userId, { text: "Example Cafe", amount: "15.00", date: "2026-11-02", envelopeId: dining }));
+  await seedLedger(userId, cards, groceries, dining);
+}
+
+async function seedLedger(userId: string, cards: Awaited<ReturnType<typeof getCards>>, groceries: string, dining: string) {
+  const actor = { kind: "system", id: "demo-seed" } as const;
+  for (const name of ["personal", "biz"]) requireSuccess(await addTag(userId, { name }, actor));
+  const tags = await getTags(userId);
+  const personal = tags.find((tag) => tag.name === "personal")!.id;
+  const business = tags.find((tag) => tag.name === "biz")!.id;
+  requireSuccess(await addAccount(userId, { name: "Everyday Checking", kind: "checking", tagId: personal }, actor));
+  requireSuccess(await addAccount(userId, { name: "Business Checking", kind: "checking", tagId: business }, actor));
+  requireSuccess(await addAccount(userId, { name: "Cash", kind: "cash", tagId: personal }, actor));
+  const accounts = await getAccounts(userId);
+  const everyday = accounts.find((account) => account.name === "Everyday Checking")!.id;
+  const businessChecking = accounts.find((account) => account.name === "Business Checking")!.id;
+  const cash = accounts.find((account) => account.name === "Cash")!.id;
+  for (const card of cards) {
+    requireSuccess(await setCardDefaults(userId, card.id, { accountId: everyday, tagId: personal }, actor));
+  }
+  for (const category of [groceries, dining]) requireSuccess(await setCategoryTag(userId, category, personal, true, actor));
+
+  requireSuccess(await addTransaction(userId, {
+    accountId: cash, kind: "adjustment", date: "2026-12-01", payee: "Starting balance", amountCents: 20000,
+    source: "manual", cleared: true, lines: [{ envelopeId: null, amountCents: 20000 }],
+  }, actor));
+  requireSuccess(await addTransaction(userId, {
+    accountId: everyday, otherAccountId: businessChecking, kind: "transfer", date: "2026-12-16",
+    payee: "Example Transfer", amountCents: -30000, source: "manual", cleared: true, tagId: null, lines: [],
+  }, actor));
+  requireSuccess(await addTransaction(userId, {
+    accountId: cash, kind: "expense", date: "2026-12-17", payee: "Example Farmers Market", amountCents: -2400,
+    source: "manual", lines: [{ envelopeId: groceries, amountCents: -2400 }],
+  }, actor));
+  requireSuccess(await addTransaction(userId, {
+    accountId: everyday, kind: "expense", date: "2026-12-19", payee: "Example Card Payment", amountCents: -48690,
+    source: "card_payment", cleared: true, lines: [{ envelopeId: groceries, amountCents: -8412 }, { envelopeId: dining, amountCents: -40278 }],
+  }, actor));
+  requireSuccess(await saveBatch(userId, [
+    {
+      accountId: businessChecking, kind: "income", date: "2026-12-20", payee: "Example Consulting", amountCents: 120000,
+      source: "mcp", sourceId: "demo-income", cleared: true, lines: [{ envelopeId: null, amountCents: 120000 }],
+    },
+    {
+      accountId: everyday, kind: "expense", date: "2026-12-18", payee: "Example Corner Market", amountCents: -6240,
+      source: "mcp", sourceId: "demo-market", cleared: true, notes: "Groceries and dinner",
+      lines: [{ envelopeId: groceries, amountCents: -4840 }, { envelopeId: dining, amountCents: -1400 }],
+    },
+    {
+      accountId: businessChecking, kind: "expense", date: "2026-12-18", payee: "Example Hosting", amountCents: -1200,
+      source: "mcp", sourceId: "demo-hosting", cleared: true, lines: [{ envelopeId: null, amountCents: -1200 }],
+    },
+  ], actor));
 }
