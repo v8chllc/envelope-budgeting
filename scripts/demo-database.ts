@@ -17,7 +17,10 @@ export function demoDatabaseUrl(value: string | undefined): string {
   if (target.search || target.hash || !target.username || !target.password) {
     throw new Error("DATABASE_URL must supply a role and password without query parameters or fragments.");
   }
-  return value;
+  // An explicit port keeps pg on the same local target even if a caller
+  // subsequently loads PGPORT (for example, Next dev reading .env.local).
+  if (!target.port) target.port = "5432";
+  return target.toString();
 }
 
 export function clearAmbientPgSettings() {
