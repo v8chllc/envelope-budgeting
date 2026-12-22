@@ -1,4 +1,6 @@
-LOCK TABLE "user", "card", "envelope", "folder", "payee_mapping", "transaction_note" IN ACCESS EXCLUSIVE MODE;--> statement-breakpoint
+SELECT pg_advisory_xact_lock(169883, 2);--> statement-breakpoint
+-- Match the multi-table read order: card or rules, then folder, then envelope.
+LOCK TABLE "user", "card", "payee_mapping", "transaction_note", "folder", "envelope" IN ACCESS EXCLUSIVE MODE;--> statement-breakpoint
 DROP INDEX "card_name_unique";--> statement-breakpoint
 DROP INDEX "envelope_root_name_unique";--> statement-breakpoint
 DROP INDEX "envelope_folder_name_unique";--> statement-breakpoint
