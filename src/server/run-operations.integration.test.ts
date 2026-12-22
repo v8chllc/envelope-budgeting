@@ -15,7 +15,8 @@ vi.mock("./auth", () => ({ getAuth: () => state.auth, getSettingsAuth: () => sta
 vi.mock("./env", () => ({ getServerConfig: () => state.config }));
 vi.mock("next/headers", () => ({ headers: async () => state.headers }));
 import { addCard, getCards } from "./budget-operations";
-import { getCardsHome, getCategorize, getSplit, getReconcile, loadRun, markRunDone, setRowEnvelope, setRowOpen, setRowsEnvelope, updateRunBalance } from "./run-operations";
+import { getCardsHome, getCategorize, getSplit, getReconcile, loadRun, markRunDone, resetRun, setRowEnvelope, setRowOpen, setRowsEnvelope, updateRunBalance } from "./run-operations";
+import * as ledger from "./ledger-operations";
 import { amex } from "../lib/transformers/amex";
 import { chase } from "../lib/transformers/chase";
 import { bulkCategorySelection } from "../lib/bulk-category-selection";
@@ -659,5 +660,37 @@ it("rolls back manual assignments if a remembered mapping cannot be stored", asy
     expect(await database.select().from(schema.payeeMapping)).toEqual([]);
   } finally {
     await pool.query("ALTER TABLE payee_mapping DROP CONSTRAINT test_refuse_mapping");
+  }
+});
+
+it("keeps the ledger and its logs intact through upload, reconciliation, split and reset", async () => {
+  await signIn();
+  const { amexCard } = await seedCards();
+  await pool.query("insert into envelope (id, name) values ('category', 'Example category')");
+  expect(await ledger.addAccount({ name: "Example account", kind: "checking" })).toEqual({ ok: true });
+  const [account] = (await ledger.getAccounts())!;
+  expect(await ledger.addTransaction({
+    accountId: account.id, kind: "income", date: "2026-12-21", payee: "Example", amountCents: 100,
+    lines: [{ envelopeId: null, amountCents: 100 }], source: "manual",
+  })).toMatchObject({ ok: true });
+  async function snapshotLedger() {
+    return Promise.all([ledger.getTransactions(), ledger.getChangeLog(), ledger.getBalances()]);
+  }
+  const ledgerBefore = await snapshotLedger();
+  try {
+    expect(await loadRun(amexCard.id, upload("amex-platinum"))).toEqual({ ok: true });
+    const loaded = await getReconcile(amexCard.id);
+    if (loaded?.kind !== "run") throw new Error("Expected run");
+    const row = loaded.rows.find((item) => item.amountCents > 0)!;
+    expect(await setRowOpen(amexCard.id, row.id, true)).toEqual({ ok: true });
+    expect(await updateRunBalance(amexCard.id, (row.amountCents / 100).toFixed(2), loaded.run.id)).toEqual({ ok: true });
+    expect(await setRowEnvelope(amexCard.id, row.id, "category")).toEqual({ ok: true });
+    expect(await markRunDone(amexCard.id, loaded.run.id)).toEqual({ ok: true });
+    expect(await snapshotLedger()).toEqual(ledgerBefore);
+    expect(await resetRun(amexCard.id, loaded.run.id)).toEqual({ ok: true });
+    expect(await database.select().from(schema.runRow)).toEqual([]);
+    expect(await snapshotLedger()).toEqual(ledgerBefore);
+  } finally {
+    await pool.query('TRUNCATE "user", "folder", "card" CASCADE');
   }
 });

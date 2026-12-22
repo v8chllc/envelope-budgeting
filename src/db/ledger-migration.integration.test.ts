@@ -1,0 +1,84 @@
+import { readMigrationFiles } from "drizzle-orm/migrator";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { migrate } from "drizzle-orm/node-postgres/migrator";
+import { PgDialect } from "drizzle-orm/pg-core";
+import { Pool } from "pg";
+import { afterAll, expect, it } from "vitest";
+import { localTestDatabaseUrl } from "../../tests/support/local-test-db";
+
+const pool = new Pool({ connectionString: localTestDatabaseUrl(process.env.TEST_DATABASE_URL) });
+const db = drizzle(pool);
+const config = { migrationsFolder: "drizzle" };
+const migrations = readMigrationFiles(config);
+
+async function resetSchema() {
+  await pool.query("DROP SCHEMA IF EXISTS drizzle CASCADE; DROP SCHEMA public CASCADE; CREATE SCHEMA public");
+}
+
+afterAll(async () => {
+  try {
+    await resetSchema();
+    await migrate(db, config);
+  } finally {
+    await pool.end();
+  }
+});
+
+it("migrates a populated prior deployment and lets its legacy writer finish before changing schema", async () => {
+  await resetSchema();
+  await new PgDialect().migrate(migrations.slice(0, 6), db._.session as unknown as Parameters<PgDialect["migrate"]>[1], config);
+  await pool.query(`
+    insert into "user" (id, name, email) values ('owner','Example','owner@example.invalid');
+    insert into folder (id, name, user_id) values ('folder', 'Home', 'owner');
+    insert into envelope (id, name, folder_id, user_id) values ('category', 'Food', 'folder', 'owner');
+    insert into card (id, name, format, user_id) values ('card', 'Example card', 'amex', 'owner');
+    insert into run (id, card_id, balance_cents) values ('run', 'card', 100);
+    insert into run_row (id, run_id, position, date, description, amount_cents, open, envelope_id)
+      values ('row', 'run', 1, '2026-12-21', 'Example shop', 100, true, 'category');
+    insert into payee_mapping (id, text, envelope_id, user_id) values ('mapping', 'Example shop', 'category', 'owner');
+    insert into transaction_note (id, text, envelope_id, amount_cents, date, user_id)
+      values ('note', 'Example shop', 'category', 100, '2026-12-21', 'owner');
+  `);
+  const queries = [
+    "select id, name, user_id, format from card order by id",
+    "select * from folder order by id",
+    "select * from envelope order by id",
+    "select * from run order by id",
+    "select * from run_row order by id",
+    "select * from payee_mapping order by id",
+    "select * from transaction_note order by id",
+  ];
+  const writer = await pool.connect();
+  let migration: Promise<void> | undefined;
+  const priorRows: unknown[][] = [];
+  try {
+    await writer.query("BEGIN");
+    await writer.query("select pg_advisory_xact_lock(169883, 2)");
+    await writer.query("select id from card where id = 'card'");
+    migration = migrate(db, config);
+    await expect.poll(async () => {
+      const result = await pool.query(`select count(*)::int as waiting from pg_locks
+        where locktype = 'advisory' and classid = 169883 and objid = 2 and not granted`);
+      return result.rows[0].waiting;
+    }).toBe(1);
+    await writer.query("update card set name = 'Changed example card' where id = 'card'");
+    for (const query of queries) priorRows.push((await writer.query(query)).rows);
+    await writer.query("COMMIT");
+  } finally {
+    await writer.query("ROLLBACK");
+    writer.release();
+    await migration;
+  }
+  expect(await Promise.all(queries.map(async (query) => (await pool.query(query)).rows))).toEqual(priorRows);
+  expect((await pool.query("select default_account_id, default_tag_id from card")).rows).toEqual([{ default_account_id: null, default_tag_id: null }]);
+  for (const table of ["budget_account", "tag", "category_tag", "ledger_transaction", "transaction_line", "import_batch", "change_log"]) {
+    expect((await pool.query(`select count(*)::int as count from ${table}`)).rows).toEqual([{ count: 0 }]);
+  }
+  // Old code can still create a card and use the same run workflow.
+  await pool.query(`
+    insert into card (id, name, format, user_id) values ('old-client', 'Another example', 'chase', 'owner');
+    insert into run (id, card_id, balance_cents) values ('old-run', 'old-client', 0);
+    delete from card where id = 'old-client';
+  `);
+  expect((await pool.query("select id from run where id = 'old-run'")).rows).toEqual([]);
+});
