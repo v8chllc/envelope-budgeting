@@ -7,10 +7,11 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { Pool } from "pg";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
-import { localTestDatabaseUrl } from "../tests/support/local-test-db";
+import { categorySeedTestTargets } from "./category-seed-test-database";
 
-const databaseUrl = localTestDatabaseUrl(process.env.TEST_DATABASE_URL);
-const pool = new Pool({ connectionString: databaseUrl });
+const { poolConfig, cliEnv } = categorySeedTestTargets(process.env.TEST_DATABASE_URL);
+const databaseUrl = cliEnv.DATABASE_URL;
+const pool = new Pool(poolConfig);
 const exec = promisify(execFile);
 const fixture = resolve("tests/fixtures/categories.csv");
 const tree = "▾ Business\n  Hosting\n▾ Home\n  ▾ Food\n    Dining\n    Groceries\n  Repairs, supplies\nTravel\n";
@@ -26,7 +27,7 @@ async function run(path?: string, dryRun = false, extraArgs: string[] = [], over
   const args = ["--import", "tsx", "scripts/seed-categories.mts", ...(path ? [path] : []), ...(dryRun ? ["--dry-run"] : []), ...extraArgs];
   try {
     // Next.js declares NODE_ENV as required globally; the CLI needs only this variable.
-    const env = { DATABASE_URL: databaseUrl, ...overrides } as unknown as NodeJS.ProcessEnv;
+    const env = { ...cliEnv, ...overrides } as unknown as NodeJS.ProcessEnv;
     const output = await exec(process.execPath, args, { env });
     return { code: 0, ...output };
   } catch (error) {
@@ -57,6 +58,7 @@ describe.sequential("category seed command", () => {
     expect((await run(fixture, true, [], { PGDATABASE: "wrong", PGHOST: "invalid", PGPORT: "1", PGSSLMODE: "no-verify" })).code).toBe(0);
     url.pathname = "/";
     expect(await run(fixture, true, [], { DATABASE_URL: url.toString(), PGDATABASE: "envelope_budgeting_test" })).toEqual({ code: 1, stdout: "", stderr: "DATABASE_URL must specify a host and database.\n" });
+    expect(await run(fixture, true, [], { DATABASE_URL: "postgresql:///envelope_budgeting_test", PGHOST: "127.0.0.1" })).toEqual({ code: 1, stdout: "", stderr: "DATABASE_URL must specify a host and database.\n" });
   });
   it("requires an explicit database role and supports the user query parameter", async () => {
     const url = new URL(databaseUrl);
