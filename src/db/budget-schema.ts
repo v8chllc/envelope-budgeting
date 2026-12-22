@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { bigint, boolean, check, date, integer, pgTable, text, timestamp, uniqueIndex, type AnyPgColumn } from "drizzle-orm/pg-core";
+import { bigint, boolean, check, date, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, type AnyPgColumn } from "drizzle-orm/pg-core";
 import { user } from "./auth-schema";
 
 export const folder = pgTable("folder", {
@@ -45,11 +45,41 @@ export const transactionNote = pgTable("transaction_note", {
   date: date("date", { mode: "string" }).notNull(),
 });
 
+export const tag = pgTable("tag", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "restrict" }),
+  name: text("name").notNull(),
+}, (table) => [
+  uniqueIndex("tag_name_unique").on(table.userId, sql`budget_case_fold(${table.name}) collate "C"`),
+  check("tag_name_valid", sql`length(btrim(${table.name})) > 0 and length(${table.name}) <= 100`),
+]);
+
+export const budgetAccount = pgTable("budget_account", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "restrict" }),
+  name: text("name").notNull(),
+  kind: text("kind", { enum: ["checking", "savings", "cash"] }).notNull(),
+  tagId: text("tag_id").references(() => tag.id, { onDelete: "restrict" }),
+}, (table) => [
+  uniqueIndex("budget_account_name_unique").on(table.userId, sql`budget_case_fold(${table.name}) collate "C"`),
+  check("budget_account_name_valid", sql`length(btrim(${table.name})) > 0 and length(${table.name}) <= 100`),
+  check("budget_account_kind_valid", sql`${table.kind} in ('checking', 'savings', 'cash')`),
+]);
+
+export const categoryTag = pgTable("category_tag", {
+  envelopeId: text("envelope_id").notNull().references(() => envelope.id, { onDelete: "restrict" }),
+  tagId: text("tag_id").notNull().references(() => tag.id, { onDelete: "restrict" }),
+}, (table) => [
+  primaryKey({ columns: [table.envelopeId, table.tagId] }),
+]);
+
 export const card = pgTable("card", {
   id: text("id").primaryKey(),
   userId: text("user_id").references(() => user.id, { onDelete: "restrict" }),
   name: text("name").notNull(),
   format: text("format", { enum: ["amex", "chase"] }).notNull(),
+  defaultAccountId: text("default_account_id").references(() => budgetAccount.id, { onDelete: "restrict" }),
+  defaultTagId: text("default_tag_id").references(() => tag.id, { onDelete: "restrict" }),
 }, (table) => [
   uniqueIndex("card_name_unique").on(table.userId, sql`budget_case_fold(${table.name}) collate "C"`).where(sql`${table.userId} is not null`),
   uniqueIndex("card_name_ownerless_unique").on(sql`budget_case_fold(${table.name}) collate "C"`).where(sql`${table.userId} is null`),
@@ -78,4 +108,58 @@ export const runRow = pgTable("run_row", {
 }, (table) => [
   check("run_row_category_source_valid", sql`${table.categorySource} in ('mapping', 'note')`),
   uniqueIndex("run_row_position_unique").on(table.runId, table.position),
+]);
+
+export const importBatch = pgTable("import_batch", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "restrict" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  undoBlocked: boolean("undo_blocked").default(false).notNull(),
+  undoneAt: timestamp("undone_at", { withTimezone: true }),
+});
+
+export const ledgerTransaction = pgTable("ledger_transaction", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "restrict" }),
+  accountId: text("account_id").notNull().references(() => budgetAccount.id, { onDelete: "restrict" }),
+  otherAccountId: text("other_account_id").references(() => budgetAccount.id, { onDelete: "restrict" }),
+  kind: text("kind", { enum: ["expense", "income", "transfer", "adjustment"] }).notNull(),
+  date: date("date", { mode: "string" }).notNull(),
+  payee: text("payee").notNull(),
+  amountCents: bigint("amount_cents", { mode: "number" }).notNull(),
+  cleared: boolean("cleared").default(false).notNull(),
+  notes: text("notes").notNull().default(""),
+  tagId: text("tag_id").references(() => tag.id, { onDelete: "restrict" }),
+  source: text("source").notNull(),
+  sourceId: text("source_id"),
+  batchId: text("batch_id").references(() => importBatch.id, { onDelete: "restrict" }),
+}, (table) => [
+  check("ledger_transaction_kind_valid", sql`${table.kind} in ('expense', 'income', 'transfer', 'adjustment')`),
+  check("ledger_transaction_transfer_valid", sql`(${table.kind} = 'transfer' and ${table.otherAccountId} is not null and ${table.otherAccountId} <> ${table.accountId}) or (${table.kind} <> 'transfer' and ${table.otherAccountId} is null)`),
+  uniqueIndex("ledger_transaction_source_unique").on(table.accountId, table.source, table.sourceId).where(sql`${table.sourceId} is not null and ${table.sourceId} <> ''`),
+]);
+
+export const transactionLine = pgTable("transaction_line", {
+  transactionId: text("transaction_id").notNull().references(() => ledgerTransaction.id, { onDelete: "cascade" }),
+  position: integer("position").notNull(),
+  envelopeId: text("envelope_id").references(() => envelope.id, { onDelete: "restrict" }),
+  amountCents: bigint("amount_cents", { mode: "number" }).notNull(),
+}, (table) => [
+  primaryKey({ columns: [table.transactionId, table.position] }),
+]);
+
+export const changeLog = pgTable("change_log", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "restrict" }),
+  actorKind: text("actor_kind", { enum: ["user", "mcp", "import", "system"] }).notNull(),
+  actorId: text("actor_id").notNull(),
+  at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
+  batchId: text("batch_id").references(() => importBatch.id, { onDelete: "restrict" }),
+  entity: text("entity", { enum: ["account", "tag", "category_tag", "card_defaults", "transaction", "batch"] }).notNull(),
+  entityId: text("entity_id").notNull(),
+  before: jsonb("before"),
+  after: jsonb("after"),
+}, (table) => [
+  check("change_log_actor_kind_valid", sql`${table.actorKind} in ('user', 'mcp', 'import', 'system')`),
+  check("change_log_entity_valid", sql`${table.entity} in ('account', 'tag', 'category_tag', 'card_defaults', 'transaction', 'batch')`),
 ]);

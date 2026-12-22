@@ -48,7 +48,7 @@ async function snapshot() {
 }
 
 afterAll(async () => {
-  await pool.query("TRUNCATE run_row, run, card, payee_mapping, transaction_note, envelope, folder");
+  await pool.query("TRUNCATE run_row, run, card, payee_mapping, transaction_note, envelope, folder, category_tag, transaction_line");
   await pool.end();
 });
 
@@ -119,4 +119,21 @@ it("creates and reuses the synthetic allowlisted owner for all demo rows", async
   }
   expect(await seed()).toEqual({ code: 0, stderr: "" });
   expect((await pool.query('select id from "user" where email = $1', ["owner@example.invalid"])).rows).toEqual(owners);
+});
+
+it("refuses to replace a demo budget with ledger-linked categories", async () => {
+  expect(await seed()).toEqual({ code: 0, stderr: "" });
+  await pool.query(`insert into tag (id, user_id, name)
+    select 'demo-tag', id, 'Example tag' from "user" where email = 'owner@example.invalid';
+    insert into category_tag (tag_id, envelope_id)
+    select 'demo-tag', id from envelope where name = 'Groceries'`);
+  const before = await snapshot();
+  const links = await pool.query("select * from category_tag");
+  try {
+    expect((await seed()).code).toBe(1);
+    expect(await snapshot()).toEqual(before);
+    expect((await pool.query("select * from category_tag")).rows).toEqual(links.rows);
+  } finally {
+    await pool.query("delete from category_tag where tag_id = 'demo-tag'; delete from tag where id = 'demo-tag'");
+  }
 });
