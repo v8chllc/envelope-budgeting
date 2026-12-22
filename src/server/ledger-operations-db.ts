@@ -5,7 +5,7 @@ import { budgetAccount, card, categoryTag, changeLog, envelope, importBatch, led
 import { normalizeName } from "../lib/budget-name";
 import { compareNames } from "../lib/budget-tree";
 import { getDatabase } from "./database";
-import { appendChange, type LedgerActor, type LedgerWriteTransaction, writeLedger } from "./ledger-write";
+import { appendChange, type LedgerActor, type LedgerWriteTransaction, uniqueConstraint, writeLedger } from "./ledger-write";
 import type { Result } from "./budget-operations-db";
 
 export type AccountInput = {
@@ -18,49 +18,45 @@ export type CardDefaults = { accountId: string | null; tagId: string | null };
 
 const userActor = (userId: string): LedgerActor => ({ kind: "user", id: userId });
 
-function databaseCode(error: unknown): string | undefined {
-  if (!error || typeof error !== "object") return;
-  if ("code" in error && typeof error.code === "string") return error.code;
-  if ("cause" in error) return databaseCode(error.cause);
-}
-
-async function namedWrite(kind: "account" | "tag", action: (tx: LedgerWriteTransaction) => Promise<Result>): Promise<Result> {
+async function settingsWrite(action: (tx: LedgerWriteTransaction) => Promise<Result>): Promise<Result> {
   try {
     return await writeLedger(action);
   } catch (error) {
-    if (databaseCode(error) === "23505") return { error: kind === "account" ? "An account with that name already exists." : "A tag with that name already exists." };
+    const constraint = uniqueConstraint(error);
+    if (constraint === "budget_account_name_unique") return { error: "An account with that name already exists." };
+    if (constraint === "tag_name_unique") return { error: "A tag with that name already exists." };
+    // Database exceptions can contain complete financial query parameters.
     throw new Error("Unable to update ledger settings.");
   }
 }
 
-export async function findAccount(tx: LedgerWriteTransaction, userId: string, id: unknown) {
+async function findAccount(tx: LedgerWriteTransaction, userId: string, id: unknown) {
   if (typeof id !== "string") return undefined;
   const [row] = await tx.select().from(budgetAccount).where(and(eq(budgetAccount.id, id), eq(budgetAccount.userId, userId)));
   return row;
 }
 
-export async function findTag(tx: LedgerWriteTransaction, userId: string, id: unknown) {
+async function findTag(tx: LedgerWriteTransaction, userId: string, id: unknown) {
   if (typeof id !== "string") return undefined;
   const [row] = await tx.select().from(tag).where(and(eq(tag.id, id), eq(tag.userId, userId)));
   return row;
 }
 
 export async function getAccounts(userId: string) {
-  return (await getDatabase().select().from(budgetAccount).where(eq(budgetAccount.userId, userId))).sort(compareNames);
+  return readLedger(async (tx) => (await tx.select().from(budgetAccount).where(eq(budgetAccount.userId, userId))).sort(compareNames));
 }
 
 export async function getTags(userId: string) {
-  return (await getDatabase().select().from(tag).where(eq(tag.userId, userId))).sort(compareNames);
+  return readLedger(async (tx) => (await tx.select().from(tag).where(eq(tag.userId, userId))).sort(compareNames));
 }
 
 export async function getCategoryTags(userId: string) {
-  return getDatabase().select({ envelopeId: categoryTag.envelopeId, tagId: categoryTag.tagId })
-    .from(categoryTag).innerJoin(tag, eq(categoryTag.tagId, tag.id)).where(eq(tag.userId, userId));
+  return readLedger(async (tx) => tx.select({ envelopeId: categoryTag.envelopeId, tagId: categoryTag.tagId })
+    .from(categoryTag).innerJoin(tag, eq(categoryTag.tagId, tag.id)).where(eq(tag.userId, userId)));
 }
 
 export async function getCardDefaults(userId: string, id: string): Promise<CardDefaults | null> {
-  return getDatabase().transaction(async (tx) => {
-    await tx.execute(sql`set transaction isolation level repeatable read, read only`);
+  return readLedger(async (tx) => {
     const [row] = await tx.select().from(card).where(eq(card.id, id));
     if (!row) return null;
     if (row.defaultAccountId !== null && !await findAccount(tx, userId, row.defaultAccountId)) return null;
@@ -70,7 +66,7 @@ export async function getCardDefaults(userId: string, id: string): Promise<CardD
 }
 
 async function writeAccount(userId: string, actor: LedgerActor, input: AccountInput, id?: string): Promise<Result> {
-  return namedWrite("account", async (tx) => {
+  return settingsWrite(async (tx) => {
     const name = normalizeName(input?.name);
     if ("error" in name) return name;
     if (!["checking", "savings", "cash"].includes(input?.kind)) return { error: "Choose an account kind." };
@@ -96,7 +92,7 @@ export async function editAccount(userId: string, id: string, input: AccountInpu
 }
 
 export async function deleteAccount(userId: string, id: string, actor = userActor(userId)): Promise<Result> {
-  return writeLedger(async (tx) => {
+  return settingsWrite(async (tx) => {
     const before = await findAccount(tx, userId, id);
     if (!before) return null;
     const transactions = await tx.select({ id: ledgerTransaction.id }).from(ledgerTransaction)
@@ -111,7 +107,7 @@ export async function deleteAccount(userId: string, id: string, actor = userActo
 }
 
 async function writeTag(userId: string, actor: LedgerActor, input: TagInput, id?: string): Promise<Result> {
-  return namedWrite("tag", async (tx) => {
+  return settingsWrite(async (tx) => {
     const name = normalizeName(input?.name);
     if ("error" in name) return name;
     const before = id === undefined ? undefined : await findTag(tx, userId, id);
@@ -133,7 +129,7 @@ export async function editTag(userId: string, id: string, input: TagInput, actor
 }
 
 export async function setAccountTag(userId: string, id: string, tagId: string | null, actor = userActor(userId)): Promise<Result> {
-  return writeLedger(async (tx) => {
+  return settingsWrite(async (tx) => {
     const before = await findAccount(tx, userId, id);
     if (!before || (tagId !== null && !await findTag(tx, userId, tagId))) return null;
     const [after] = await tx.update(budgetAccount).set({ tagId }).where(eq(budgetAccount.id, id)).returning();
@@ -143,7 +139,7 @@ export async function setAccountTag(userId: string, id: string, tagId: string | 
 }
 
 export async function setCategoryTag(userId: string, envelopeId: string, tagId: string, assigned: boolean, actor = userActor(userId)): Promise<Result> {
-  return writeLedger(async (tx) => {
+  return settingsWrite(async (tx) => {
     if (typeof envelopeId !== "string" || typeof assigned !== "boolean" || !await findTag(tx, userId, tagId)) return null;
     const [category] = await tx.select({ id: envelope.id }).from(envelope).where(eq(envelope.id, envelopeId));
     if (!category) return null;
@@ -162,7 +158,7 @@ export async function setCategoryTag(userId: string, envelopeId: string, tagId: 
 }
 
 export async function setCardDefaults(userId: string, id: string, input: CardDefaults, actor = userActor(userId)): Promise<Result> {
-  return writeLedger(async (tx) => {
+  return settingsWrite(async (tx) => {
     if (!input || typeof id !== "string") return null;
     const [before] = await tx.select().from(card).where(eq(card.id, id));
     if (!before) return null;
@@ -179,7 +175,7 @@ export async function setCardDefaults(userId: string, id: string, input: CardDef
 }
 
 export async function deleteTag(userId: string, id: string, actor = userActor(userId)): Promise<Result> {
-  return writeLedger(async (tx) => {
+  return settingsWrite(async (tx) => {
     const before = await findTag(tx, userId, id);
     if (!before) return null;
     const links = await tx.delete(categoryTag).where(eq(categoryTag.tagId, id)).returning();
@@ -260,11 +256,18 @@ async function findBatch(tx: LedgerWriteTransaction, userId: string, id: unknown
   return row;
 }
 
+class BalanceRangeError extends Error {}
+
 async function readLedger<T>(action: (tx: LedgerWriteTransaction) => Promise<T>): Promise<T> {
-  return getDatabase().transaction(async (tx) => {
-    await tx.execute(sql`set transaction isolation level repeatable read, read only`);
-    return action(tx);
-  });
+  try {
+    return await getDatabase().transaction(async (tx) => {
+      await tx.execute(sql`set transaction isolation level repeatable read, read only`);
+      return action(tx);
+    });
+  } catch (error) {
+    if (error instanceof BalanceRangeError) throw error;
+    throw new Error("Unable to read the transaction ledger.");
+  }
 }
 export async function getTransactions(userId: string) {
   return readLedger(async (tx) => {
@@ -281,13 +284,13 @@ export async function getTransaction(userId: string, id: string) {
   });
 }
 export async function getBatches(userId: string) {
-  return getDatabase().select().from(importBatch).where(eq(importBatch.userId, userId));
+  return readLedger(async (tx) => tx.select().from(importBatch).where(eq(importBatch.userId, userId)));
 }
 export async function getBatch(userId: string, id: string) {
   return readLedger(async (tx) => await findBatch(tx, userId, id) ?? null);
 }
 export async function getChangeLog(userId: string) {
-  return getDatabase().select().from(changeLog).where(eq(changeLog.userId, userId)).orderBy(changeLog.at, changeLog.id);
+  return readLedger(async (tx) => tx.select().from(changeLog).where(eq(changeLog.userId, userId)).orderBy(changeLog.at, changeLog.id));
 }
 
 async function prepareTransaction(tx: LedgerWriteTransaction, userId: string, input: TransactionEdit, before?: LedgerRow): Promise<{ value: Prepared } | Refusal> {
@@ -315,6 +318,7 @@ async function prepareTransaction(tx: LedgerWriteTransaction, userId: string, in
     if (input.lines.length) return { error: "A transfer cannot have category lines." };
   } else {
     if (otherAccountId !== null) return { error: "Only a transfer can name another account." };
+    if (!input.lines.length) return { error: "Enter at least one transaction line." };
     let sum = BigInt(0);
     for (const line of input.lines) {
       if (!line || !Number.isSafeInteger(line.amountCents)) return { error: "Enter line amounts in whole cents." };
@@ -353,7 +357,7 @@ async function transactionWrite<T>(action: (tx: LedgerWriteTransaction) => Promi
   try {
     return await writeLedger(action);
   } catch (error) {
-    if (databaseCode(error) === "23505") return { error: "A transaction with that source ID already exists on the account." };
+    if (uniqueConstraint(error) === "ledger_transaction_source_unique") return { error: "A transaction with that source ID already exists on the account." };
     throw new Error("Unable to update the transaction ledger.");
   }
 }
@@ -448,7 +452,7 @@ export async function undoBatch(userId: string, id: string, actor = userActor(us
 /** Convert only after calculating the exact integer total, including signed remainders. */
 function balanceCents(value: bigint): number {
   const cents = Number(value);
-  if (!Number.isSafeInteger(cents)) throw new Error("Calculated balance exceeds the supported whole-cent range.");
+  if (!Number.isSafeInteger(cents)) throw new BalanceRangeError("Calculated balance exceeds the supported whole-cent range.");
   return cents;
 }
 
