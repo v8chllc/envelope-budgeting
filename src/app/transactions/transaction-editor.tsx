@@ -7,6 +7,13 @@ import { deleteTransaction, editTransaction } from "@/server/ledger-operations";
 import { alertStyle, fieldStyle, primaryButton, secondaryButton } from "../settings/form-styles";
 import type { Transaction, TransactionsProps } from "./transactions-view";
 
+// Textareas normalize CRLF and CR to LF. Keep the exact saved value when
+// the user has left the displayed text unchanged.
+function editedText(value: FormDataEntryValue | null, original: string) {
+  const text = String(value);
+  return text.replace(/\r\n?/g, "\n") === original.replace(/\r\n?/g, "\n") ? original : text;
+}
+
 type DraftLine = { key: number; envelopeId: string; amount: string };
 
 export function TransactionEditor({ transaction, accounts, tags, categories, source, onDone, onCancel }: {
@@ -53,8 +60,8 @@ export function TransactionEditor({ transaction, accounts, tags, categories, sou
     try {
       const result = await editTransaction(transaction.id, {
         kind, accountId: account, otherAccountId: kind === "transfer" ? otherAccount || null : null,
-        date: String(form.get("date")), payee: String(form.get("payee")), amountCents: cents,
-        tagId: String(form.get("tag")) || null, cleared: form.has("cleared"), notes: String(form.get("notes")),
+        date: String(form.get("date")), payee: editedText(form.get("payee"), transaction.payee), amountCents: cents,
+        tagId: String(form.get("tag")) || null, cleared: form.has("cleared"), notes: editedText(form.get("notes"), transaction.notes),
         lines: kind === "transfer" ? [] : lines.map((line, index) => ({
           envelopeId: line.envelopeId || null, amountCents: lineAmounts[index]!,
         })),
@@ -95,7 +102,7 @@ export function TransactionEditor({ transaction, accounts, tags, categories, sou
           {(["expense", "income", "transfer", "adjustment"] as const).map((value) => <option key={value} value={value}>{value[0].toUpperCase() + value.slice(1)}</option>)}
         </select></label>
         <label>Date<input className={fieldStyle} type="date" name="date" defaultValue={transaction.date} required /></label>
-        <label>Payee<input className={fieldStyle} name="payee" defaultValue={transaction.payee} /></label>
+        <label>Payee<textarea rows={1} className={fieldStyle} name="payee" defaultValue={transaction.payee} /></label>
         <label>Amount<input className={fieldStyle} inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} /></label>
       </div>
       <div className="grid items-start gap-4 sm:grid-cols-[200px_auto_1fr]">
@@ -103,7 +110,7 @@ export function TransactionEditor({ transaction, accounts, tags, categories, sou
           <option value="">No tag</option>{tags.map((tag) => <option key={tag.id} value={tag.id}>{tag.name}</option>)}
         </select><span className="mt-2 block text-xs text-slate-500">Change it for this transaction only.</span></label>
         <label className="flex flex-col gap-3">Status<span className="flex items-center gap-2"><input aria-label="Cleared" type="checkbox" name="cleared" defaultChecked={transaction.cleared} className="accent-indigo-600" />Cleared</span></label>
-        <label>Notes<input className={fieldStyle} name="notes" defaultValue={transaction.notes} /></label>
+        <label>Notes<textarea rows={1} className={fieldStyle} name="notes" defaultValue={transaction.notes} /></label>
       </div>
       {kind === "transfer" ? <div className="flex flex-wrap items-center gap-4">
         <label className="w-60">Other account<select className={fieldStyle} value={otherAccount} onChange={(event) => setOtherAccount(event.target.value)}>

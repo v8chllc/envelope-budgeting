@@ -6,11 +6,12 @@ import { undoBatch } from "@/server/ledger-operations";
 import { alertStyle, deleteButton, secondaryButton } from "../settings/form-styles";
 import type { TransactionsProps } from "./transactions-view";
 
-export function BatchPanel({ batch, number, transactions, accounts, onDone }: {
+export function BatchPanel({ batch, number, transactions, accounts, refreshing, onDone }: {
   batch: TransactionsProps["batches"][number];
   number: number;
   transactions: TransactionsProps["transactions"];
   accounts: TransactionsProps["accounts"];
+  refreshing: boolean;
   onDone: () => void;
 }) {
   const rows = transactions.filter((row) => row.batchId === batch.id);
@@ -54,7 +55,7 @@ export function BatchPanel({ batch, number, transactions, accounts, onDone }: {
       <div><h2 className="font-semibold">Batch {number} · {rows[0]?.source === "mcp" ? "MCP import" : "Import batch"}</h2>
         <p className="mt-1 text-slate-500">Imported {new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short", timeZone: "America/Chicago" }).format(batch.createdAt)} · {description} · net {net > 0 ? "+" : ""}{money(net)}</p>
       </div>
-      <button className={secondaryButton} type="button" disabled={pending} onClick={() => { setFailure(""); setConfirming(true); }}>Undo batch</button>
+      <button className={secondaryButton} type="button" disabled={pending || refreshing} onClick={() => { setFailure(""); setConfirming(true); }}>Undo batch</button>
     </div>
     {failure ? <p role="alert" className={alertStyle}>{failure}</p> : <p className="mt-3 text-slate-500">{batch.undoneAt ? "This batch has already been undone." : `Undo removes all ${rows.length} remaining transactions and records the undo in the change log.`}</p>}
     {confirming && <dialog ref={modal} aria-labelledby={title} className="fixed m-auto w-[calc(100%-2rem)] max-w-md rounded-lg border border-slate-200 bg-white p-5 text-sm shadow-lg backdrop:bg-slate-900/50" onCancel={(event) => {

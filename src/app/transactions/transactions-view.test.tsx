@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, startTransition, Suspense, use, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const operations = vi.hoisted(() => ({ editTransaction: vi.fn(), deleteTransaction: vi.fn(), undoBatch: vi.fn(), refresh: vi.fn() }));
@@ -29,7 +29,7 @@ Object.assign(HTMLDialogElement.prototype, {
   close(this: HTMLDialogElement) { this.open = false; },
 });
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -132,4 +132,61 @@ it("limits the batch view, confirms undo before calling the operation and shows 
   await click(button("Undo batch"));
   await click(button("Undo batch", container.querySelector("dialog")!));
   expect(operations.refresh).toHaveBeenCalledTimes(1);
+});
+
+it("preserves exact untouched multiline payees and notes and accepts edited multiline text", async () => {
+  const multiline = { ...transaction, payee: "Example\r\nMarket", notes: "First\rSecond\nThird" };
+  operations.editTransaction.mockResolvedValue({ ok: true });
+  await act(async () => root.render(<TransactionsView {...props} transactions={[multiline]} />));
+  await click(button("Edit"));
+  const payee = container.querySelector<HTMLTextAreaElement>('textarea[name="payee"]')!;
+  const notes = container.querySelector<HTMLTextAreaElement>('textarea[name="notes"]')!;
+  expect(payee.value).toBe("Example\nMarket");
+  expect(notes.value).toBe("First\nSecond\nThird");
+  await click(button("Save"));
+  expect(operations.editTransaction).toHaveBeenLastCalledWith("expense", expect.objectContaining({
+    payee: multiline.payee, notes: multiline.notes,
+  }));
+  await click(button("Edit"));
+  container.querySelector<HTMLTextAreaElement>('textarea[name="payee"]')!.value = "Revised\nMarket";
+  container.querySelector<HTMLTextAreaElement>('textarea[name="notes"]')!.value = "Revised\nNote";
+  await click(button("Save"));
+  expect(operations.editTransaction).toHaveBeenLastCalledWith("expense", expect.objectContaining({
+    payee: "Revised\nMarket", notes: "Revised\nNote",
+  }));
+});
+
+it("keeps edits and batch actions disabled until a suspended refresh delivers the saved transaction", async () => {
+  let deliver!: (snapshot: TransactionsProps) => void;
+  const response = new Promise<TransactionsProps>((resolve) => { deliver = resolve; });
+  function Harness() {
+    const [snapshot, setSnapshot] = useState<TransactionsProps | Promise<TransactionsProps>>(props);
+    operations.refresh.mockImplementation(() => startTransition(() => setSnapshot(response)));
+    return <TransactionsView {...(snapshot instanceof Promise ? use(snapshot) : snapshot)} />;
+  }
+
+  operations.editTransaction.mockResolvedValueOnce({ ok: true });
+  await act(async () => root.render(<Suspense fallback={<p>Loading</p>}><Harness /></Suspense>));
+  await click(button("Batch 1"));
+  await click(button("Edit"));
+  const form = container.querySelector('form[aria-label="Edit transaction"]')!;
+  await change([...form.querySelectorAll("input")].find((input) => input.parentElement?.textContent === "Amount")!, "-15.00");
+  await change(form.querySelector('input[aria-label="Line 1 amount"]')!, "-15.00");
+  await click(button("Save"));
+
+  expect(container.querySelector("tbody")?.textContent).toContain("−$12.50");
+  expect(button("Edit").disabled).toBe(true);
+  expect(button("Batch 1").disabled).toBe(true);
+  expect(button("Undo batch").disabled).toBe(true);
+  await click(button("Edit"));
+  expect(container.querySelector('form[aria-label="Edit transaction"]')).toBeNull();
+
+  const saved = { ...transaction, amountCents: -1500, lines: [{ ...transaction.lines[0], amountCents: -1500 }] };
+  await act(async () => deliver({ ...props, transactions: [saved, props.transactions[1]] }));
+  expect(container.querySelector("tbody")?.textContent).toContain("−$15.00");
+  expect(button("Undo batch").disabled).toBe(false);
+  await click(button("Edit"));
+  const reopened = container.querySelector('form[aria-label="Edit transaction"]')!;
+  expect([...reopened.querySelectorAll("input")].find((input) => input.parentElement?.textContent === "Amount")?.value).toBe("-15.00");
+  expect(reopened.querySelector<HTMLInputElement>('input[aria-label="Line 1 amount"]')?.value).toBe("-15.00");
 });
