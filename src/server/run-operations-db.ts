@@ -33,7 +33,7 @@ export async function loadRun(cardId: string, csv: string, balanceCents: number)
       // Share the Settings lock so format changes, card deletion and replacement
       // observe one another's committed state before resolving the card.
       await tx.execute(sql`select pg_advisory_xact_lock(169883, 2)`);
-      const [selectedCard] = await tx.select().from(card).where(eq(card.id, cardId));
+      const [selectedCard] = await tx.select({ id: card.id, name: card.name, format: card.format }).from(card).where(eq(card.id, cardId));
       if (!selectedCard) return { error: { kind: "missing_card" } };
       const converted = selectedCard.format === "amex" ? amex(csv) : chase(csv);
       if (converted.kind !== "rows") return { error: converted };
@@ -54,7 +54,7 @@ export async function loadRun(cardId: string, csv: string, balanceCents: number)
 export async function getCardsHome() {
   return getDatabase().transaction(async (tx) => {
     await tx.execute(sql`set transaction isolation level repeatable read, read only`);
-    const cards = (await tx.select().from(card)).sort(compareNames);
+    const cards = (await tx.select({ id: card.id, name: card.name, format: card.format }).from(card)).sort(compareNames);
     const runs = await tx.select().from(run);
     const rows = await tx.select().from(runRow);
     return cards.map((selectedCard) => {
@@ -90,7 +90,7 @@ export async function getReconcile(cardId: string) {
   if (typeof cardId !== "string") return { kind: "not_found" } as const;
   return getDatabase().transaction(async (tx) => {
     await tx.execute(sql`set transaction isolation level repeatable read, read only`);
-    const [selectedCard] = await tx.select().from(card).where(eq(card.id, cardId));
+    const [selectedCard] = await tx.select({ id: card.id, name: card.name, format: card.format }).from(card).where(eq(card.id, cardId));
     if (!selectedCard) return { kind: "not_found" } as const;
     const [latest] = await tx.select().from(run).where(eq(run.cardId, cardId));
     if (!latest) return { kind: "no_run", card: selectedCard } as const;
@@ -140,7 +140,7 @@ async function getCategoryRun(cardId: string, picker = false) {
   if (typeof cardId !== "string") return { kind: "not_found" } as const;
   return getDatabase().transaction(async (tx) => {
     await tx.execute(sql`set transaction isolation level repeatable read, read only`);
-    const [selectedCard] = await tx.select().from(card).where(eq(card.id, cardId));
+    const [selectedCard] = await tx.select({ id: card.id, name: card.name, format: card.format }).from(card).where(eq(card.id, cardId));
     if (!selectedCard) return { kind: "not_found" } as const;
     const [latest] = await tx.select().from(run).where(eq(run.cardId, cardId));
     if (!latest) return { kind: "no_run", card: selectedCard } as const;
@@ -181,7 +181,7 @@ export async function getSplit(cardId: string) {
 
 type Transaction = Parameters<Parameters<ReturnType<typeof getDatabase>["transaction"]>[0]>[0];
 
-async function rememberPayees(tx: Transaction, rows: { description: string; position: number }[], envelopeId: string) {
+async function rememberPayees(userId: string, tx: Transaction, rows: { description: string; position: number }[], envelopeId: string) {
   const mappings = await tx.select().from(payeeMapping);
   const seen = new Set<string>();
   const updated = new Set<string>();
@@ -194,16 +194,16 @@ async function rememberPayees(tx: Transaction, rows: { description: string; posi
     if (matches.length === 1) {
       const id = matches[0].id;
       if (!updated.has(id)) {
-        await tx.update(payeeMapping).set({ envelopeId }).where(eq(payeeMapping.id, id));
+        await tx.update(payeeMapping).set({ userId, envelopeId }).where(eq(payeeMapping.id, id));
         updated.add(id);
       }
     } else {
-      await tx.insert(payeeMapping).values({ id: randomUUID(), text: row.description, envelopeId });
+      await tx.insert(payeeMapping).values({ id: randomUUID(), userId, text: row.description, envelopeId });
     }
   }
 }
 
-export async function setRowEnvelope(cardId: string, rowId: string, envelopeId: string, remember = false): Promise<ReconcileResult> {
+export async function setRowEnvelope(userId: string, cardId: string, rowId: string, envelopeId: string, remember = false): Promise<ReconcileResult> {
   if (typeof cardId !== "string" || typeof rowId !== "string" || typeof envelopeId !== "string" || typeof remember !== "boolean") return { error: { kind: "not_found" } };
   try {
     return await getDatabase().transaction(async (tx) => {
@@ -214,7 +214,7 @@ export async function setRowEnvelope(cardId: string, rowId: string, envelopeId: 
       if (!category) return { error: { kind: "not_found" } };
       const changed = await tx.update(runRow).set({ envelopeId, categorySource: null }).where(and(eq(runRow.id, rowId), eq(runRow.runId, latest.id), eq(runRow.open, true))).returning({ description: runRow.description, position: runRow.position });
       if (!changed.length) return { error: { kind: "not_found" } };
-      if (remember) await rememberPayees(tx, changed, envelopeId);
+      if (remember) await rememberPayees(userId, tx, changed, envelopeId);
       await tx.update(run).set({ doneAt: null }).where(eq(run.id, latest.id));
       return { ok: true };
     });
@@ -223,7 +223,7 @@ export async function setRowEnvelope(cardId: string, rowId: string, envelopeId: 
   }
 }
 
-export async function setRowsEnvelope(cardId: string, selection: string[] | BulkCategorySelection, envelopeId: string, remember = false): Promise<ReconcileResult> {
+export async function setRowsEnvelope(userId: string, cardId: string, selection: string[] | BulkCategorySelection, envelopeId: string, remember = false): Promise<ReconcileResult> {
   const notFound = { error: { kind: "not_found" } } as const;
   if (typeof cardId !== "string" || typeof envelopeId !== "string" || typeof remember !== "boolean") return notFound;
   let rowIds: string[];
@@ -254,7 +254,7 @@ export async function setRowsEnvelope(cardId: string, selection: string[] | Bulk
       if (matches.length !== ids.length) return notFound;
 
       await tx.update(runRow).set({ envelopeId, categorySource: null }).where(selected);
-      if (remember) await rememberPayees(tx, matches, envelopeId);
+      if (remember) await rememberPayees(userId, tx, matches, envelopeId);
       await tx.update(run).set({ doneAt: null }).where(eq(run.id, latest.id));
       return { ok: true };
     });

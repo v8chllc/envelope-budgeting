@@ -568,6 +568,8 @@ it("remembers distinct stored descriptions atomically and reapplies them on a ne
   expect(await database.select().from(schema.payeeMapping)).toHaveLength(0);
   expect(await setRowEnvelope(amexCard.id, rows[0].id, "a", true)).toEqual({ ok: true });
   expect(await database.select().from(schema.payeeMapping)).toMatchObject([{ text: "Example Shop", envelopeId: "a" }]);
+  const owner = (await pool.query('select id from "user" where email = $1', ["owner@example.invalid"])).rows;
+  expect((await pool.query("select distinct user_id as id from payee_mapping")).rows).toEqual(owner);
   const saved = await runSnapshot();
   expect(await setRowsEnvelope(amexCard.id, [rows[0].id, "nonexistent"], "b", true)).toEqual({ error: { kind: "not_found" } });
   expect(await runSnapshot()).toEqual(saved);
@@ -575,6 +577,7 @@ it("remembers distinct stored descriptions atomically and reapplies them on a ne
   expect(await setRowsEnvelope(amexCard.id, rows.map((row) => row.id), "b", true)).toEqual({ ok: true });
   const mappings = (await database.select().from(schema.payeeMapping)).sort((a,b) => a.text.localeCompare(b.text));
   expect(mappings).toMatchObject([{ text: "Example Shop", envelopeId: "b" }, { text: "Other Shop", envelopeId: "b" }]);
+  expect((await pool.query("select distinct user_id as id from payee_mapping")).rows).toEqual(owner);
   expect(await loadRun(amexCard.id, form)).toEqual({ ok: true });
   const reloaded = (await database.select().from(schema.runRow)).sort((a,b) => a.position - b.position);
   expect(reloaded.map(({ envelopeId, categorySource }) => [envelopeId, categorySource])).toEqual([

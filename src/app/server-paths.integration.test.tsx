@@ -268,6 +268,9 @@ describe.sequential("Cards reset server action", () => {
     const before = await snapshot();
     expect(before.mappings).toHaveLength(1);
     expect(before.notes).toHaveLength(1);
+    const owner = (await pool.query('select id from "user" where email = $1', ["owner@example.invalid"])).rows;
+    expect((await pool.query("select distinct user_id as id from transaction_note")).rows).toEqual(owner);
+    expect((await pool.query("select distinct user_id as id from payee_mapping")).rows).toEqual(owner);
     vi.mocked(revalidatePath).mockClear();
     expect(await submitReset(selected.id, current.id)).toEqual({ ok: true });
     expect(revalidatePath).toHaveBeenCalledWith("/");

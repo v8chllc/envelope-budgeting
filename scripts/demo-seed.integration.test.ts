@@ -108,3 +108,15 @@ it.each([
     vi.unstubAllEnvs();
   }
 });
+
+it("creates and reuses the synthetic allowlisted owner for all demo rows", async () => {
+  await pool.query('TRUNCATE "user" CASCADE');
+  expect(await seed()).toEqual({ code: 0, stderr: "" });
+  const owners = (await pool.query('select id from "user" where email = $1', ["owner@example.invalid"])).rows;
+  expect(owners).toHaveLength(1);
+  for (const table of ["folder", "envelope", "card", "payee_mapping", "transaction_note"]) {
+    expect((await pool.query(`select distinct user_id as id from ${table}`)).rows).toEqual(owners);
+  }
+  expect(await seed()).toEqual({ code: 0, stderr: "" });
+  expect((await pool.query('select id from "user" where email = $1', ["owner@example.invalid"])).rows).toEqual(owners);
+});

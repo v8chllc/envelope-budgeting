@@ -88,8 +88,9 @@ mise exec -- pnpm dev
 ```
 
 The seed **replaces all local budget rows** (folders, categories, cards, runs,
-mappings and notes) and preserves authentication rows. It accepts only the
-loopback `envelope_budgeting_dev` or `envelope_budgeting_test` database.
+mappings and notes) and preserves authentication rows. It resolves the configured
+synthetic allowlisted address on the reserved `.invalid` domain and creates its
+user if missing. It accepts only the loopback `envelope_budgeting_dev` or `envelope_budgeting_test` database.
 Sign in at http://localhost:3000/sign-in with the configured synthetic address
 and follow the link in Mailpit at http://127.0.0.1:8025.
 
@@ -130,9 +131,9 @@ operations.
 
 ## Seed categories
 
-Run the one-time category seed with the pinned toolchain and only
-`DATABASE_URL` supplied in the shell environment. For local use, start Compose,
-migrate the local database as described above, and export a CSV to a path
+Run the one-time category seed with the pinned toolchain and
+`DATABASE_URL` and `CATEGORY_SEED_USER_ID` (an existing user ID) supplied in the
+shell environment. For local use, start Compose, migrate the local database as described above, and export a CSV to a path
 outside the repository:
 
 ```sh

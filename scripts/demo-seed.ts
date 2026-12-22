@@ -1,4 +1,6 @@
-import { sql } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import { eq, sql } from "drizzle-orm";
+import { user } from "../src/db/auth-schema";
 import { addCard, addEnvelope, addFolder, getBudgetTree, getCards } from "../src/server/budget-operations-db";
 import { addNote } from "../src/server/category-rules-db";
 import { getReconcile, loadRun, markRunDone, setRowEnvelope, setRowOpen } from "../src/server/run-operations-db";
@@ -11,25 +13,34 @@ function requireSuccess(result: { ok: true } | { error: unknown } | null) {
 }
 
 export async function seedDemo() {
-  demoDatabaseUrl(getServerConfig().DATABASE_URL);
+  const config = getServerConfig();
+  demoDatabaseUrl(config.DATABASE_URL);
+  const [email] = config.AUTH_EMAIL_ALLOWLIST;
+  if (config.AUTH_EMAIL_ALLOWLIST.size !== 1 || !email?.endsWith(".invalid")) {
+    throw new Error("Demo seed requires one synthetic allowlisted address.");
+  }
+  const database = getDatabase();
+  await database.insert(user).values({ id: randomUUID(), name: "Demo owner", email }).onConflictDoNothing({ target: user.email });
+  const [owner] = await database.select({ id: user.id }).from(user).where(eq(user.email, email));
+  const userId = owner.id;
   await getDatabase().execute(sql`TRUNCATE run_row, run, card, payee_mapping, transaction_note, envelope, folder`);
 
   for (const name of ["Food", "Home"]) {
-    requireSuccess(await addFolder({ name, parentFolderId: null }));
+    requireSuccess(await addFolder(userId, { name, parentFolderId: null }));
   }
   const { folders } = await getBudgetTree();
   const foodId = folders.find((folder) => folder.name === "Food")!.id;
   const homeId = folders.find((folder) => folder.name === "Home")!.id;
-  requireSuccess(await addEnvelope({ name: "Groceries", folderId: foodId }));
-  requireSuccess(await addEnvelope({ name: "Dining", folderId: foodId }));
-  requireSuccess(await addEnvelope({ name: "Supplies", folderId: homeId }));
-  requireSuccess(await addEnvelope({ name: "Travel", folderId: null }));
+  requireSuccess(await addEnvelope(userId, { name: "Groceries", folderId: foodId }));
+  requireSuccess(await addEnvelope(userId, { name: "Dining", folderId: foodId }));
+  requireSuccess(await addEnvelope(userId, { name: "Supplies", folderId: homeId }));
+  requireSuccess(await addEnvelope(userId, { name: "Travel", folderId: null }));
   const { envelopes } = await getBudgetTree();
   const groceries = envelopes.find((category) => category.name === "Groceries")!.id;
   const dining = envelopes.find((category) => category.name === "Dining")!.id;
 
   for (const name of ["Demo Upload", "Demo Reconcile", "Demo Categorize", "Demo Done"]) {
-    requireSuccess(await addCard({ name, format: "amex" }));
+    requireSuccess(await addCard(userId, { name, format: "amex" }));
   }
   const cards = await getCards();
   const csv = "Date,Description,Amount\n11/01/2026,Example Market,25.00\n11/02/2026,Example Cafe,15.00";
@@ -42,11 +53,11 @@ export async function seedDemo() {
     for (const row of snapshot.rows) {
       requireSuccess(await setRowOpen(card.id, row.id, true));
       if (name === "Demo Done") {
-        requireSuccess(await setRowEnvelope(card.id, row.id, row.description === "Example Market" ? groceries : dining, true));
+        requireSuccess(await setRowEnvelope(userId, card.id, row.id, row.description === "Example Market" ? groceries : dining, true));
       }
     }
     if (name === "Demo Done") requireSuccess(await markRunDone(card.id, snapshot.run.id));
   }
-  requireSuccess(await addNote({ text: "Example Market", amount: "25.00", date: "2026-11-01", envelopeId: groceries }));
-  requireSuccess(await addNote({ text: "Example Cafe", amount: "15.00", date: "2026-11-02", envelopeId: dining }));
+  requireSuccess(await addNote(userId, { text: "Example Market", amount: "25.00", date: "2026-11-01", envelopeId: groceries }));
+  requireSuccess(await addNote(userId, { text: "Example Cafe", amount: "15.00", date: "2026-11-02", envelopeId: dining }));
 }

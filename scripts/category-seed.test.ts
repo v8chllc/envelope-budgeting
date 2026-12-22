@@ -26,6 +26,6 @@ describe("category CSV parsing", () => {
 
 it("starts a read committed transaction before taking the lock", async () => {
   const query = vi.fn().mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined).mockResolvedValueOnce({ rows: [{ present: true }] }).mockResolvedValueOnce(undefined);
-  await expect(seedCategories({ query } as never, [], false)).rejects.toThrow("Refusing to seed");
+  await expect(seedCategories({ query } as never, [], false, "seed-user")).rejects.toThrow("Refusing to seed");
   expect(query.mock.calls[0][0]).toBe("BEGIN ISOLATION LEVEL READ COMMITTED");
 });

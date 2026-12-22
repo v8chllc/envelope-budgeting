@@ -16,7 +16,7 @@ describe.sequential("budgeting schema on the migrated test database", () => {
     await database.insert(folder).values({ id: "root", name: "Home" });
     await database.insert(envelope).values({ id: "category", name: "Groceries", folderId: "root" });
     await database.insert(card).values({ id: "card", name: "Example card", format: "amex" });
-    expect(await database.select().from(envelope)).toEqual([{ id: "category", name: "Groceries", folderId: "root" }]);
+    expect(await database.select().from(envelope)).toEqual([{ id: "category", name: "Groceries", folderId: "root", userId: null }]);
   });
 
   it("allows only one run per card and stores date-only rows with unticked defaults", async () => {
@@ -97,4 +97,36 @@ describe.sequential("budgeting schema on the migrated test database", () => {
     await pool.query("insert into envelope (id, name, folder_id) values ('e', 'Groceries', 'a'), ('f', 'groceries', 'b')");
     expect((await pool.query("select count(*) from envelope")).rows[0].count).toBe("2");
   });
+});
+
+it.each(["folder", "envelope", "card"])("keeps owned and ownerless name uniqueness for %s", async (table) => {
+  await pool.query('insert into "user" (id, name, email) values ($1, $1, $2), ($3, $3, $4) on conflict do nothing', ["name-owner-a", "name-a@example.invalid", "name-owner-b", "name-b@example.invalid"]);
+  const insert = (id: string, owner: string | null, name: string) => pool.query(
+    table === "card"
+      ? `insert into card (id, user_id, name, format) values ($1, $2, $3, 'amex')`
+      : `insert into "${table}" (id, user_id, name) values ($1, $2, $3)`,
+    [id, owner, name],
+  );
+  await insert("a", "name-owner-a", "Shared");
+  await insert("b", "name-owner-b", "shared");
+  await insert("legacy", null, "shared");
+  await expect(insert("duplicate-a", "name-owner-a", "SHARED")).rejects.toMatchObject({ code: "23505" });
+  await expect(insert("duplicate-b", "name-owner-b", "SHARED")).rejects.toMatchObject({ code: "23505" });
+  await expect(insert("duplicate-legacy", null, "SHARED")).rejects.toMatchObject({ code: "23505" });
+});
+
+it.each(["folder", "envelope"])("keeps nested name uniqueness per owner and parent for %s", async (table) => {
+  await pool.query('insert into "user" (id, name, email) values ($1, $1, $2), ($3, $3, $4) on conflict do nothing', ["name-owner-a", "name-a@example.invalid", "name-owner-b", "name-b@example.invalid"]);
+  await pool.query("insert into folder (id, name) values ('parent-a', 'Parent A'), ('parent-b', 'Parent B')");
+  const parentColumn = table === "folder" ? "parent_folder_id" : "folder_id";
+  const insert = (id: string, owner: string | null, parent: string) => pool.query(
+    `insert into "${table}" (id, user_id, name, ${parentColumn}) values ($1, $2, 'Shared', $3)`,
+    [id, owner, parent],
+  );
+  await insert("a", "name-owner-a", "parent-a");
+  await insert("b", "name-owner-b", "parent-a");
+  await insert("legacy", null, "parent-a");
+  await insert("other-parent", "name-owner-a", "parent-b");
+  await expect(insert("duplicate-a", "name-owner-a", "parent-a")).rejects.toMatchObject({ code: "23505" });
+  await expect(insert("duplicate-legacy", null, "parent-a")).rejects.toMatchObject({ code: "23505" });
 });

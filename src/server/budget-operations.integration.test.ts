@@ -217,3 +217,12 @@ describe.sequential("authenticated settings operations", () => {
     ]) await unchanged(operation, null);
   });
 });
+
+it("writes Settings records for the authenticated user", async () => {
+  await signIn();
+  await seed();
+  const owner = (await pool.query('select id from "user" where email = $1', ["owner@example.invalid"])).rows;
+  for (const table of ["folder", "envelope", "card"]) {
+    expect((await pool.query(`select distinct user_id as id from ${table}`)).rows).toEqual(owner);
+  }
+});

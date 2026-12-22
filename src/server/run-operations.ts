@@ -60,13 +60,15 @@ export async function getSplit(cardId: string) {
 }
 
 export async function setRowEnvelope(cardId: string, rowId: string, envelopeId: string, remember = false): Promise<ReconcileResult> {
-  if (!await getSettingsSession()) return null;
-  return operations.setRowEnvelope(cardId, rowId, envelopeId, remember);
+  const session = await getSettingsSession();
+  if (!session) return null;
+  return operations.setRowEnvelope(session.user.id, cardId, rowId, envelopeId, remember);
 }
 
 export async function setRowsEnvelope(cardId: string, selection: string[] | BulkCategorySelection, envelopeId: string, remember = false): Promise<ReconcileResult> {
-  if (!await getSettingsSession()) return null;
-  return operations.setRowsEnvelope(cardId, selection, envelopeId, remember);
+  const session = await getSettingsSession();
+  if (!session) return null;
+  return operations.setRowsEnvelope(session.user.id, cardId, selection, envelopeId, remember);
 }
 
 export async function markRunDone(cardId: string, expectedRunId: string): Promise<ReconcileResult> {

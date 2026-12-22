@@ -14,6 +14,8 @@ async function main() {
   const rows = parseCategories(csv);
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) throw new SeedError("DATABASE_URL is required.");
+  const userId = process.env.CATEGORY_SEED_USER_ID;
+  if (!userId) throw new SeedError("CATEGORY_SEED_USER_ID is required.");
   const target = new URL(databaseUrl);
   if (!["postgres:", "postgresql:"].includes(target.protocol) || !target.hostname || target.pathname.length < 2) {
     throw new SeedError("DATABASE_URL must specify a host and database.");
@@ -38,7 +40,7 @@ async function main() {
   }
   try {
     await client.connect();
-    process.stdout.write(await seedCategories(client, rows, flag === "--dry-run"));
+    process.stdout.write(await seedCategories(client, rows, flag === "--dry-run", userId));
   } finally { await client.end(); }
 }
 
