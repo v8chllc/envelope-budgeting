@@ -79,3 +79,58 @@ it.each([0, 2])("rolls back schema, data and migration journal with %s users", a
   });
   expect(await snapshot()).toEqual(before);
 });
+
+it("waits for a legacy budget writer before acquiring table locks", async () => {
+  await addUser("owner");
+  const writer = await pool.connect();
+  let migration: Promise<void> | undefined;
+  try {
+    await writer.query("BEGIN");
+    await writer.query("select pg_advisory_xact_lock(169883, 2)");
+    await writer.query("select id from folder where id = 'folder'");
+    migration = migrate(db, config);
+    // Observe the waiting migration before allowing the legacy category write.
+    await expect.poll(async () => {
+      const result = await pool.query(`
+        select count(*)::int as waiting from pg_locks
+        where locktype = 'advisory' and classid = 169883 and objid = 2 and not granted
+      `);
+      return result.rows[0].waiting;
+    }).toBe(1);
+    await writer.query("insert into envelope (id, name, folder_id) values ('concurrent', 'Concurrent', 'folder')");
+    await writer.query("COMMIT");
+  } finally {
+    await writer.query("ROLLBACK");
+    writer.release();
+    await migration;
+  }
+  expect((await pool.query("select user_id from envelope where id = 'concurrent'")).rows).toEqual([{ user_id: "owner" }]);
+});
+
+it.each(["folder", "payee_mapping", "transaction_note", "card"])("lets a legacy reader of %s finish its category snapshot", async (firstTable) => {
+  await addUser("owner");
+  const reader = await pool.connect();
+  let migration: Promise<void> | undefined;
+  try {
+    await reader.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    await reader.query("SET LOCAL lock_timeout = '1s'");
+    await reader.query(`select id from "${firstTable}"`);
+    migration = migrate(db, config);
+    await expect.poll(async () => {
+      const result = await pool.query(`
+        select count(*)::int as waiting from pg_locks
+        where locktype = 'relation' and relation = $1::regclass
+          and mode = 'AccessExclusiveLock' and not granted
+      `, [firstTable]);
+      return result.rows[0].waiting;
+    }).toBe(1);
+    await reader.query("select id from folder");
+    await reader.query("select id from envelope");
+    await reader.query("COMMIT");
+  } finally {
+    await reader.query("ROLLBACK");
+    reader.release();
+    await migration;
+  }
+  expect((await pool.query("select user_id from envelope")).rows).toEqual([{ user_id: "owner" }]);
+});
