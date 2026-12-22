@@ -184,3 +184,182 @@ it("rolls back ledger writes when logging fails", async () => {
     await pool.query("drop trigger fail_ledger_log on change_log; drop function fail_ledger_log()");
   }
 });
+
+function sample(accountId: string, overrides: Partial<ledger.TransactionInput> = {}): ledger.TransactionInput {
+  return {
+    accountId, kind: "income", date: "2026-12-21", payee: "Example payment", amountCents: 100,
+    lines: [{ envelopeId: "category", amountCents: 100 }], source: "example", ...overrides,
+  };
+}
+
+async function addTransaction(input: ledger.TransactionInput, userId = "a") {
+  const result = await ledger.addTransaction(userId, input);
+  expect(result).toMatchObject({ ok: true });
+  if (!result || !("id" in result)) throw new Error("Missing transaction");
+  return result.id;
+}
+async function addBatch(inputs: ledger.TransactionInput[], userId = "a") {
+  const result = await ledger.saveBatch(userId, inputs, { kind: "import", id: "example-import" });
+  expect(result).toMatchObject({ ok: true });
+  if (!result || !("batchId" in result)) throw new Error("Missing batch");
+  return result;
+}
+
+it("validates splits, category and transfer references without saving anything", async () => {
+  const { account } = await seed();
+  const input = sample(account.id);
+  await unchanged(() => ledger.addTransaction("a", { ...input, lines: [{ envelopeId: null, amountCents: 99 }] }),
+    { error: "Transaction lines must sum to the amount." });
+  await unchanged(() => ledger.addTransaction("a", { ...input, lines: [{ envelopeId: "unknown", amountCents: 100 }] }),
+    { error: "Choose a valid category." });
+  await unchanged(() => ledger.addTransaction("a", { ...input, kind: "transfer", lines: [] }),
+    { error: "Choose another account for the transfer." });
+  await unchanged(() => ledger.addTransaction("a", { ...input, otherAccountId: account.id }),
+    { error: "Only a transfer can name another account." });
+  await ledger.addAccount("a", { name: "Checking", kind: "checking" });
+  const [other] = await ledger.getAccounts("a");
+  await unchanged(() => ledger.addTransaction("a", { ...input, kind: "transfer", otherAccountId: other.id }),
+    { error: "A transfer cannot have category lines." });
+  const transfer = await addTransaction({ ...input, kind: "transfer", otherAccountId: other.id, lines: [] });
+  const split = await addTransaction({ ...input, lines: [{ envelopeId: "category", amountCents: 80 }, { envelopeId: null, amountCents: 20 }] });
+  expect(await ledger.getTransaction("a", transfer)).toMatchObject({ kind: "transfer", otherAccountId: other.id, lines: [] });
+  expect(await ledger.getTransaction("a", split)).toMatchObject({ lines: [{ amountCents: 80, envelopeId: "category" }, { amountCents: 20, envelopeId: null }] });
+  await unchanged(() => ledger.editTransaction("a", split, { ...input, amountCents: 101 }), { error: "Transaction lines must sum to the amount." });
+});
+
+it("defaults omitted tags from the account, preserves given tags and accepts explicit clears", async () => {
+  const { account, tag } = await seed();
+  await ledger.addTag("a", { name: "Override" });
+  const override = (await ledger.getTags("a")).find((item) => item.name === "Override")!;
+  const defaulted = await addTransaction(sample(account.id));
+  const supplied = await addTransaction(sample(account.id, { tagId: override.id }));
+  const untagged = await addTransaction(sample(account.id, { tagId: null }));
+  expect(await ledger.getTransaction("a", defaulted)).toMatchObject({ tagId: tag.id });
+  expect(await ledger.getTransaction("a", supplied)).toMatchObject({ tagId: override.id });
+  expect(await ledger.getTransaction("a", untagged)).toMatchObject({ tagId: null });
+  expect(await ledger.editTransaction("a", supplied, sample(account.id, { payee: "Updated" }))).toEqual({ ok: true });
+  expect(await ledger.getTransaction("a", supplied)).toMatchObject({ tagId: override.id });
+});
+
+it("keeps source identity immutable and unique within an account, allowing empty or absent source IDs", async () => {
+  const { account } = await seed();
+  const withSource = sample(account.id, { sourceId: "item" });
+  const id = await addTransaction(withSource);
+  await unchanged(() => ledger.addTransaction("a", withSource), { error: "A transaction with that source ID already exists on the account." });
+  await unchanged(() => ledger.editTransaction("a", id, { ...withSource, source: "other" }), { error: "A saved transaction's source cannot be changed." });
+  await unchanged(() => ledger.editTransaction("a", id, { ...withSource, sourceId: "other" }), { error: "A saved transaction's source cannot be changed." });
+  await unchanged(() => ledger.editTransaction("a", id, { ...withSource, sourceId: null }), { error: "A saved transaction's source cannot be changed." });
+  await ledger.addAccount("a", { name: "Checking", kind: "checking" });
+  const [other] = await ledger.getAccounts("a");
+  await addTransaction({ ...withSource, accountId: other.id });
+  await addTransaction({ ...withSource, source: "other" });
+  await addTransaction(sample(account.id));
+  await addTransaction(sample(account.id));
+  await addTransaction(sample(account.id, { sourceId: "" }));
+  await addTransaction(sample(account.id, { sourceId: "" }));
+  expect(await ledger.getTransactions("a")).toHaveLength(7);
+});
+
+it("saves and undoes a batch atomically despite allowed edits or deleted members", async () => {
+  const { account, tag } = await seed();
+  const input = sample(account.id);
+  const { batchId, transactionIds: [first, second, third] } = await addBatch([input, input, input]);
+  expect(await ledger.getBatch("a", batchId)).toMatchObject({ userId: "a", undoBlocked: false, undoneAt: null });
+  expect(await ledger.editTransaction("a", first, { ...input, cleared: true, notes: "Example note", payee: "Changed", tagId: null })).toEqual({ ok: true });
+  await ledger.deleteTag("a", tag.id);
+  expect(await ledger.deleteTransaction("a", second)).toEqual({ ok: true });
+  const beforeUndo = await ledger.getChangeLog("a");
+  expect(await ledger.undoBatch("a", batchId)).toEqual({ ok: true });
+  expect(await ledger.getTransactions("a")).toEqual([]);
+  expect(await ledger.getBatch("a", batchId)).toMatchObject({ undoBlocked: false, undoneAt: expect.any(Date) });
+  const changes = (await ledger.getChangeLog("a")).filter((row) => !beforeUndo.some((prior) => prior.id === row.id));
+  expect(changes).toHaveLength(3);
+  expect(changes).toEqual(expect.arrayContaining([
+    expect.objectContaining({ entity: "transaction", entityId: first, batchId, before: expect.objectContaining({ notes: "Example note", lines: expect.any(Array) }), after: null }),
+    expect.objectContaining({ entity: "transaction", entityId: third, batchId, after: null }),
+    expect.objectContaining({ entity: "batch", entityId: batchId, batchId, after: expect.objectContaining({ undoneAt: expect.any(String) }) }),
+  ]));
+  await unchanged(() => ledger.undoBatch("a", batchId), { error: "This batch has already been undone." });
+});
+
+it.each(["amount", "account", "other account", "date", "kind", "lines"] as const)("permanently refuses undo after a %s change, even after reverting or deleting", async (field) => {
+  const { account } = await seed();
+  await ledger.addAccount("a", { name: "Checking", kind: "checking" });
+  await ledger.addAccount("a", { name: "Cash", kind: "cash" });
+  const [cash, checking] = await ledger.getAccounts("a");
+  const input = field === "other account"
+    ? sample(account.id, { kind: "transfer", otherAccountId: cash.id, lines: [] })
+    : sample(account.id);
+  const { batchId, transactionIds: [id] } = await addBatch([input, input]);
+  const changes: Record<typeof field, Partial<ledger.TransactionEdit>> = {
+    amount: { amountCents: 101, lines: [{ envelopeId: "category", amountCents: 101 }] },
+    account: { accountId: checking.id },
+    "other account": { otherAccountId: checking.id },
+    date: { date: "2026-12-22" },
+    kind: { kind: "adjustment" },
+    lines: { lines: [{ envelopeId: null, amountCents: 100 }] },
+  };
+  expect(await ledger.editTransaction("a", id, { ...input, ...changes[field] })).toEqual({ ok: true });
+  expect(await ledger.editTransaction("a", id, input)).toEqual({ ok: true });
+  expect(await ledger.deleteTransaction("a", id)).toEqual({ ok: true });
+  expect(await ledger.getBatch("a", batchId)).toMatchObject({ undoBlocked: true });
+  await unchanged(() => ledger.undoBatch("a", batchId), { error: "This batch cannot be undone because its transactions have changed." });
+});
+
+it("rejects a whole batch if validation, source uniqueness or audit insertion fails", async () => {
+  const { account } = await seed();
+  const input = sample(account.id, { sourceId: "same" });
+  await unchanged(() => ledger.saveBatch("a", [input, { ...input, amountCents: 1 }]), { error: "Transaction lines must sum to the amount." });
+  await unchanged(() => ledger.saveBatch("a", [input, input]), { error: "A transaction with that source ID already exists on the account." });
+  await pool.query(`create function fail_ledger_log() returns trigger language plpgsql as $$
+    begin if NEW.entity = 'transaction' then raise exception 'synthetic log failure'; end if; return NEW; end $$;
+    create trigger fail_ledger_log before insert on change_log for each row execute function fail_ledger_log()`);
+  const before = await snapshot();
+  try {
+    await expect(ledger.saveBatch("a", [input])).rejects.toThrow();
+    expect(await snapshot()).toEqual(before);
+  } finally {
+    await pool.query("drop trigger fail_ledger_log on change_log; drop function fail_ledger_log()");
+  }
+});
+
+it("rolls back undo and protected edits if their audit fails", async () => {
+  const { account } = await seed();
+  const input = sample(account.id);
+  const { batchId, transactionIds: [id] } = await addBatch([input]);
+  await pool.query(`create function fail_ledger_log() returns trigger language plpgsql as $$
+    begin if NEW.entity = 'batch' then raise exception 'synthetic log failure'; end if; return NEW; end $$;
+    create trigger fail_ledger_log before insert on change_log for each row execute function fail_ledger_log()`);
+  const before = await snapshot();
+  try {
+    await expect(ledger.editTransaction("a", id, { ...input, date: "2026-12-22" })).rejects.toThrow();
+    expect(await snapshot()).toEqual(before);
+    await expect(ledger.undoBatch("a", batchId)).rejects.toThrow();
+    expect(await snapshot()).toEqual(before);
+  } finally {
+    await pool.query("drop trigger fail_ledger_log on change_log; drop function fail_ledger_log()");
+  }
+});
+
+it("scopes transaction/batch reads and writes, transfer references and logs", async () => {
+  const a = await seed("a");
+  const b = await seed("b");
+  const own = await addBatch([sample(a.account.id)], "a");
+  const other = await addBatch([sample(b.account.id)], "b");
+  const [id] = other.transactionIds;
+  expect(await ledger.getTransactions("a")).toMatchObject([{ id: own.transactionIds[0], userId: "a" }]);
+  expect(await ledger.getBatches("a")).toMatchObject([{ id: own.batchId, userId: "a" }]);
+  expect(await ledger.getTransaction("a", id)).toBeNull();
+  expect(await ledger.getBatch("a", other.batchId)).toBeNull();
+  expect((await ledger.getChangeLog("a")).every((row) => row.userId === "a")).toBe(true);
+  for (const call of [
+    () => ledger.addTransaction("a", sample(b.account.id)),
+    () => ledger.addTransaction("a", sample(a.account.id, { kind: "transfer", otherAccountId: b.account.id, lines: [] })),
+    () => ledger.addTransaction("a", sample(a.account.id, { tagId: b.tag.id })),
+    () => ledger.editTransaction("a", id, sample(a.account.id)),
+    () => ledger.editTransaction("a", own.transactionIds[0], sample(b.account.id)),
+    () => ledger.deleteTransaction("a", id),
+    () => ledger.saveBatch("a", [sample(a.account.id), sample(b.account.id)]),
+    () => ledger.undoBatch("a", other.batchId),
+  ]) await unchanged(call, null);
+});

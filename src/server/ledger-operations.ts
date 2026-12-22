@@ -3,7 +3,7 @@
 import "server-only";
 import { getSettingsSession } from "./session";
 import * as db from "./ledger-operations-db";
-import type { AccountInput, CardDefaults, TagInput } from "./ledger-operations-db";
+import type { AccountInput, CardDefaults, TagInput, TransactionInput, TransactionEdit } from "./ledger-operations-db";
 
 export async function getAccounts() {
   const session = await getSettingsSession();
@@ -56,4 +56,45 @@ export async function setCategoryTag(envelopeId: string, tagId: string, assigned
 export async function setCardDefaults(id: string, input: CardDefaults) {
   const session = await getSettingsSession();
   return session ? db.setCardDefaults(session.user.id, id, input) : null;
+}
+
+export async function getTransactions() {
+  const session = await getSettingsSession();
+  return session ? db.getTransactions(session.user.id) : null;
+}
+export async function getTransaction(id: string) {
+  const session = await getSettingsSession();
+  return session ? db.getTransaction(session.user.id, id) : null;
+}
+export async function getBatches() {
+  const session = await getSettingsSession();
+  return session ? db.getBatches(session.user.id) : null;
+}
+export async function getBatch(id: string) {
+  const session = await getSettingsSession();
+  return session ? db.getBatch(session.user.id, id) : null;
+}
+export async function getChangeLog() {
+  const session = await getSettingsSession();
+  return session ? db.getChangeLog(session.user.id) : null;
+}
+export async function addTransaction(input: TransactionInput) {
+  const session = await getSettingsSession();
+  return session ? db.addTransaction(session.user.id, input) : null;
+}
+export async function editTransaction(id: string, input: TransactionEdit) {
+  const session = await getSettingsSession();
+  return session ? db.editTransaction(session.user.id, id, input) : null;
+}
+export async function deleteTransaction(id: string) {
+  const session = await getSettingsSession();
+  return session ? db.deleteTransaction(session.user.id, id) : null;
+}
+export async function saveBatch(inputs: TransactionInput[]) {
+  const session = await getSettingsSession();
+  return session ? db.saveBatch(session.user.id, inputs) : null;
+}
+export async function undoBatch(id: string) {
+  const session = await getSettingsSession();
+  return session ? db.undoBatch(session.user.id, id) : null;
 }
