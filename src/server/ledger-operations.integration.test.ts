@@ -483,3 +483,107 @@ it("calculates exact sums even when intermediate totals exceed the safe integer 
   await addTransaction(sample(account.id, { amountCents: 1, lines: [{ envelopeId: null, amountCents: 1 }] }));
   await expect(ledger.getBalances("a")).rejects.toThrow("supported whole-cent range");
 });
+
+it.each(["expense", "income", "adjustment"] as const)("refuses zero-amount %s without lines on create, edit and import", async (kind) => {
+  const { account } = await seed();
+  const valid = sample(account.id, { kind, amountCents: 0, lines: [{ envelopeId: null, amountCents: 0 }] });
+  const id = await addTransaction(valid);
+  const invalid = { ...valid, lines: [] };
+  const refusal = { error: "Enter at least one transaction line." };
+  await unchanged(() => ledger.addTransaction("a", invalid), refusal);
+  await unchanged(() => ledger.editTransaction("a", id, invalid), refusal);
+  await unchanged(() => ledger.saveBatch("a", [valid, invalid]), refusal);
+});
+
+async function expectSafeError(call: () => Promise<unknown>, message: string) {
+  try {
+    await call();
+    throw new Error("Expected operation to fail");
+  } catch (error) {
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe(message);
+    expect((error as Error).cause).toBeUndefined();
+    expect(Object.keys(error as Error)).toEqual([]);
+  }
+}
+
+it("sanitizes audit failures at ledger settings, transaction and existing delete operation boundaries", async () => {
+  const { account, tag } = await seed();
+  await ledger.addAccount("a", { name: "Unused", kind: "cash" });
+  const unused = (await ledger.getAccounts("a")).find((item) => item.name === "Unused")!;
+  await ledger.setCategoryTag("a", "category", tag.id, true);
+  await ledger.setCardDefaults("a", "card", { accountId: account.id, tagId: tag.id });
+  const input = sample(account.id, { payee: "Synthetic private payee marker", notes: "Synthetic private note marker",
+    lines: [{ envelopeId: null, amountCents: 100 }] });
+  const id = await addTransaction(input);
+  const { batchId } = await addBatch([input]);
+  // Raise a uniqueness-shaped failure unrelated to names or source identity.
+  // Drizzle includes the attempted before/after values in its query exception.
+  await pool.query(`create function fail_ledger_log() returns trigger language plpgsql as $$
+    begin raise exception 'Synthetic private audit marker: %', NEW using errcode = '23505', constraint = 'synthetic_audit_constraint'; end $$;
+    create trigger fail_ledger_log before insert on change_log for each row execute function fail_ledger_log()`);
+  const before = await snapshot();
+  try {
+    state.owner = "a";
+    const settings = [
+      () => actions.addAccount({ name: "Another", kind: "cash" }),
+      () => actions.editAccount(account.id, { name: "Changed", kind: "cash" }),
+      () => actions.deleteAccount(unused.id),
+      () => actions.addTag({ name: "Another" }),
+      () => actions.editTag(tag.id, { name: "Changed" }),
+      () => actions.deleteTag(tag.id),
+      () => actions.setAccountTag(account.id, null),
+      () => actions.setCategoryTag("category", tag.id, false),
+      () => actions.setCardDefaults("card", { accountId: null, tagId: null }),
+    ];
+    for (const call of settings) {
+      await expectSafeError(call, "Unable to update ledger settings.");
+      expect(await snapshot()).toEqual(before);
+    }
+    const transactions = [
+      () => actions.addTransaction(input),
+      () => actions.editTransaction(id, { ...input, notes: "Changed" }),
+      () => actions.deleteTransaction(id),
+      () => actions.saveBatch([input]),
+      () => actions.undoBatch(batchId),
+    ];
+    for (const call of transactions) {
+      await expectSafeError(call, "Unable to update the transaction ledger.");
+      expect(await snapshot()).toEqual(before);
+    }
+    for (const call of [() => deleteEnvelope("a", "category"), () => deleteCard("a", "card")]) {
+      await expectSafeError(call, "Unable to update settings.");
+      expect(await snapshot()).toEqual(before);
+    }
+    // Let the earlier tag-cleanup audit writes succeed, then fail specifically
+    // on the transaction snapshot containing the synthetic payee and note.
+    await pool.query(`create or replace function fail_ledger_log() returns trigger language plpgsql as $$
+      begin
+        if NEW.entity = 'transaction' then raise exception 'Synthetic private audit marker: %', NEW; end if;
+        return NEW;
+      end $$`);
+    await expectSafeError(() => actions.deleteTag(tag.id), "Unable to update ledger settings.");
+    expect(await snapshot()).toEqual(before);
+  } finally {
+    await pool.query("drop trigger fail_ledger_log on change_log; drop function fail_ledger_log()");
+  }
+});
+
+it("sanitizes read query exceptions without retaining their parameters", async () => {
+  const { account, tag } = await seed();
+  await ledger.setCardDefaults("a", "card", { accountId: account.id, tagId: tag.id });
+  const invalidOwner = "Synthetic private marker\0";
+  for (const call of [
+    () => ledger.getAccounts(invalidOwner), () => ledger.getTags(invalidOwner),
+    () => ledger.getCategoryTags(invalidOwner), () => ledger.getCardDefaults(invalidOwner, "card"),
+    () => ledger.getTransactions(invalidOwner), () => ledger.getTransaction(invalidOwner, "transaction"),
+    () => ledger.getBatches(invalidOwner), () => ledger.getBatch(invalidOwner, "batch"),
+    () => ledger.getChangeLog(invalidOwner), () => ledger.getBalances(invalidOwner),
+  ]) await expectSafeError(call, "Unable to read the transaction ledger.");
+});
+
+it("preserves named duplicate account and tag results", async () => {
+  const { account, tag } = await seed();
+  await unchanged(() => ledger.addAccount("a", { name: account.name.toUpperCase(), kind: "cash" }), { error: "An account with that name already exists." });
+  await unchanged(() => ledger.addTag("a", { name: tag.name.toUpperCase() }), { error: "A tag with that name already exists." });
+});

@@ -5,7 +5,7 @@ import { budgetAccount, card, categoryTag, envelope, folder, payeeMapping, runRo
 import { normalizeName } from "../lib/budget-name";
 import { compareNames, isFolderWithin } from "../lib/budget-tree";
 import { getDatabase } from "./database";
-import { appendChange, type LedgerActor, lockBudgetWrites } from "./ledger-write";
+import { appendChange, type LedgerActor, lockBudgetWrites, uniqueConstraint } from "./ledger-write";
 
 export type Result = { ok: true } | { error: string } | null;
 type Transaction = Parameters<Parameters<ReturnType<typeof getDatabase>["transaction"]>[0]>[0];
@@ -41,7 +41,8 @@ async function mutate(kind: keyof typeof duplicate, action: (tx: Transaction) =>
     });
   } catch (error) {
     const code = databaseCode(error);
-    if (code === "23505") return { error: duplicate[kind] };
+    const constraint = uniqueConstraint(error);
+    if (constraint?.startsWith(`${kind}_`) && constraint.includes("_name_")) return { error: duplicate[kind] };
     if (code === "23503" && kind === "folder") return { error: notEmpty };
     throw new Error("Unable to update settings.");
   }

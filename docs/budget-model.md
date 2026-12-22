@@ -99,7 +99,7 @@ The ledger stores `ledger_transaction` rows with a primary account, calendar
 date, payee, signed amount in whole cents, kind (expense, income, transfer or
 adjustment), cleared status, notes, optional tag, source, optional source ID,
 and optional import batch. A transfer also names a distinct secondary account
-and has no lines. Every other kind has zero or more `transaction_line` rows
+and has no lines. Every other kind has one or more `transaction_line` rows
 whose signed amounts must sum exactly to its amount. A line carries an optional
 category. A missing category on a line leaves that amount in Available; a
 specified category must exist. Each line belongs to its transaction.
