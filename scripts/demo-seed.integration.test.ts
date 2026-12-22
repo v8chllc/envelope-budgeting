@@ -30,7 +30,7 @@ async function seed(overrides: Record<string, string> = {}) {
   }
 }
 
-async function snapshot() {
+async function cardSnapshot() {
   const queries = [
     "select name from folder order by name",
     "select name from envelope order by name",
@@ -47,15 +47,69 @@ async function snapshot() {
   return Promise.all(queries.map(async (query) => (await pool.query(query)).rows));
 }
 
+async function ledgerSnapshot() {
+  const ids = new Map<string, string>();
+  for (const [table, field] of [
+    ["folder", "name"], ["envelope", "name"], ["card", "name"], ["budget_account", "name"],
+    ["tag", "name"], ["ledger_transaction", "payee"],
+  ]) {
+    for (const row of (await pool.query(`select id, ${field} as label from ${table}`)).rows) {
+      ids.set(row.id, `${table}:${row.label}`);
+    }
+  }
+  for (const [index, row] of (await pool.query("select id from import_batch order by created_at, id")).rows.entries()) {
+    ids.set(row.id, `batch:${index + 1}`);
+  }
+  function normalize(value: unknown): unknown {
+    if (typeof value === "string") {
+      if (ids.has(value)) return ids.get(value);
+      // Category-tag log identities contain a serialized pair of generated IDs.
+      if (value.startsWith('["')) return JSON.stringify(normalize(JSON.parse(value)));
+      return value;
+    }
+    if (Array.isArray(value)) return value.map(normalize);
+    if (value && typeof value === "object") {
+      return Object.fromEntries(Object.entries(value)
+        .filter(([key]) => key !== "createdAt")
+        .map(([key, item]) => [key, normalize(item)]));
+    }
+    return value;
+  }
+  const content = [
+    "select name, kind, tag_id from budget_account order by name",
+    "select name from tag order by name",
+    "select envelope_id, tag_id from category_tag",
+    "select name, format, default_account_id, default_tag_id from card order by name",
+    "select id, account_id, other_account_id, kind, date, payee, amount_cents, cleared, notes, tag_id, source, source_id, batch_id from ledger_transaction order by payee",
+    "select transaction_id, position, envelope_id, amount_cents from transaction_line",
+    "select id, undo_blocked, undone_at is not null as undone from import_batch",
+    "select actor_kind, actor_id, entity, entity_id, batch_id, before, after from change_log",
+    "select name, parent_folder_id from folder order by name",
+    "select name, folder_id from envelope order by name",
+    "select text, envelope_id from payee_mapping order by text",
+    "select text, envelope_id, date, amount_cents from transaction_note order by text",
+    "select card_id, balance_cents, done_at is not null as done from run",
+    "select run.card_id, position, date, description, amount_cents, open, envelope_id, category_source from run_row join run on run.id = run_row.run_id",
+  ];
+  return Promise.all(content.map(async (query) => {
+    const rows = (await pool.query(query)).rows.map(normalize);
+    return rows.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+  }));
+}
+
+async function snapshot() {
+  return { cards: await cardSnapshot(), ledger: await ledgerSnapshot() };
+}
+
 afterAll(async () => {
-  await pool.query("TRUNCATE run_row, run, card, payee_mapping, transaction_note, envelope, folder, category_tag, transaction_line");
+  await pool.query("TRUNCATE change_log, transaction_line, ledger_transaction, import_batch, category_tag, run_row, run, card, payee_mapping, transaction_note, envelope, folder, budget_account, tag");
   await pool.end();
 });
 
 it("replaces the budget with the same synthetic data and all four card states on every seed", async () => {
   expect(await seed()).toEqual({ code: 0, stderr: "" });
   const first = await snapshot();
-  expect(first).toEqual([
+  expect(await cardSnapshot()).toEqual([
     [{ name: "Food" }, { name: "Home" }],
     [{ name: "Dining" }, { name: "Groceries" }, { name: "Supplies" }, { name: "Travel" }],
     [
@@ -66,6 +120,19 @@ it("replaces the budget with the same synthetic data and all four card states on
     [{ text: "Example Cafe" }, { text: "Example Market" }],
     [{ count: 6 }],
   ]);
+  const accounts = await pool.query("select name, kind from budget_account order by name");
+  expect(accounts.rows).toEqual([
+    { name: "Business Checking", kind: "checking" }, { name: "Cash", kind: "cash" },
+    { name: "Everyday Checking", kind: "checking" },
+  ]);
+  expect((await pool.query("select name from tag order by name")).rows).toEqual([{ name: "biz" }, { name: "personal" }]);
+  expect((await pool.query("select count(*)::int as count from card where default_account_id is not null and default_tag_id is not null")).rows).toEqual([{ count: 4 }]);
+  expect((await pool.query("select kind, count(*)::int as count from ledger_transaction group by kind order by kind")).rows).toEqual([
+    { kind: "adjustment", count: 1 }, { kind: "expense", count: 4 }, { kind: "income", count: 1 }, { kind: "transfer", count: 1 },
+  ]);
+  expect((await pool.query("select count(*)::int as count from import_batch")).rows).toEqual([{ count: 1 }]);
+  expect((await pool.query("select count(*)::int as count from ledger_transaction where batch_id is not null")).rows).toEqual([{ count: 3 }]);
+  expect((await pool.query("select count(*)::int as count from change_log")).rows[0].count).toBeGreaterThan(0);
   await pool.query("insert into card (id, name, format) values ('extra', 'Example extra', 'amex')");
   expect(await seed({ PGHOST: "invalid", PGDATABASE: "wrong", PGPORT: "1" })).toEqual({ code: 0, stderr: "" });
   expect(await snapshot()).toEqual(first);
@@ -114,26 +181,32 @@ it("creates and reuses the synthetic allowlisted owner for all demo rows", async
   expect(await seed()).toEqual({ code: 0, stderr: "" });
   const owners = (await pool.query('select id from "user" where email = $1', ["owner@example.invalid"])).rows;
   expect(owners).toHaveLength(1);
-  for (const table of ["folder", "envelope", "card", "payee_mapping", "transaction_note"]) {
+  for (const table of ["folder", "envelope", "card", "payee_mapping", "transaction_note", "budget_account", "tag", "ledger_transaction", "import_batch", "change_log"]) {
     expect((await pool.query(`select distinct user_id as id from ${table}`)).rows).toEqual(owners);
   }
   expect(await seed()).toEqual({ code: 0, stderr: "" });
   expect((await pool.query('select id from "user" where email = $1', ["owner@example.invalid"])).rows).toEqual(owners);
 });
 
-it("refuses to replace a demo budget with ledger-linked categories", async () => {
+it("replaces existing ledger-linked data and change log while preserving authentication", async () => {
   expect(await seed()).toEqual({ code: 0, stderr: "" });
+  const first = await snapshot();
   await pool.query(`insert into tag (id, user_id, name)
-    select 'demo-tag', id, 'Example tag' from "user" where email = 'owner@example.invalid';
+    select 'extra-tag', id, 'Extra synthetic tag' from "user" where email = 'owner@example.invalid';
     insert into category_tag (tag_id, envelope_id)
-    select 'demo-tag', id from envelope where name = 'Groceries'`);
-  const before = await snapshot();
-  const links = await pool.query("select * from category_tag");
+    select 'extra-tag', id from envelope where name = 'Groceries';
+    insert into change_log (id, user_id, actor_kind, actor_id, entity, entity_id, after)
+    select 'extra-log', id, 'system', 'test', 'tag', 'extra-tag', '{"name":"Extra synthetic tag"}'
+      from "user" where email = 'owner@example.invalid';
+    insert into session (id, user_id, token, expires_at, updated_at)
+    select 'demo-seed-session', id, 'synthetic-test-session', now() + interval '1 day', now()
+      from "user" where email = 'owner@example.invalid'`);
   try {
-    expect((await seed()).code).toBe(1);
-    expect(await snapshot()).toEqual(before);
-    expect((await pool.query("select * from category_tag")).rows).toEqual(links.rows);
+    expect(await seed()).toEqual({ code: 0, stderr: "" });
+    expect(await snapshot()).toEqual(first);
+    expect((await pool.query("select id from session where id = 'demo-seed-session'")).rows).toEqual([{ id: "demo-seed-session" }]);
+    expect((await pool.query("select id from change_log where id = 'extra-log'")).rows).toEqual([]);
   } finally {
-    await pool.query("delete from category_tag where tag_id = 'demo-tag'; delete from tag where id = 'demo-tag'");
+    await pool.query("delete from session where id = 'demo-seed-session'");
   }
 });
