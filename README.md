@@ -121,6 +121,34 @@ The browser journeys use the resulting session. Stop any other process on
 port 3100 before running the suite. CI runs the same browser suite beside
 Postgres and Mailpit.
 
+## Inspect Transactions
+
+Run the demo seed and sign in through local Mailpit as above. Use the
+Transactions link in the top bar.
+
+1. Compare the list with Figma frame **12 Transactions**. Choose Business
+   Checking in Account, then All accounts. Set From and To to December 18,
+   2026, and clear both dates to restore the list.
+2. Open Batch 1 on Example Corner Market (−$62.40). Compare the batch summary
+   with **12b Transactions: import batch**. Select Undo batch, inspect the
+   confirmation against **12d**, and Cancel.
+3. Edit Example Corner Market. Compare with **13 Transactions: editing**.
+   Enter `-65.40` for Amount and Save. Compare the mismatch alert with
+   **13a**, then enter `-51.40` in the first line (leave the second at
+   `-14.00`) and Save. The row now shows −$65.40.
+4. Select Undo batch and confirm. Compare the refusal with **12c**.
+   The three imported transactions and corrected amount remain. Clear the
+   batch filter.
+5. Edit Example Transfer and compare with **13b**. Its other account is
+   Business Checking; the form has no split lines. Change the amount to
+   `-305.00` and Save. Reload to see both persisted edits.
+6. Edit each remaining synthetic transaction and choose Delete, then
+   Confirm delete. Compare **12a Transactions: none yet**. Go to Cards.
+   Running the demo seed again restores the original ledger and card states.
+
+The browser suite covers these paths on the disposable test database.
+Visual acceptance remains a sponsor judgement before merge.
+
 ## Session-free database operations
 
 Server-side Node scripts can import `src/server/budget-operations-db.ts`,
