@@ -1,7 +1,7 @@
 import { demoDatabaseUrl, clearAmbientPgSettings } from "./demo-database";
 
 try {
-  demoDatabaseUrl(process.env.DATABASE_URL);
+  process.env.DATABASE_URL = demoDatabaseUrl(process.env.DATABASE_URL);
 } catch (error) {
   process.stderr.write(`${(error as Error).message}\n`);
   process.exit(1);

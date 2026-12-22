@@ -4,8 +4,10 @@ import { Pool } from "pg";
 import { afterAll, expect, it } from "vitest";
 import { localTestDatabaseUrl } from "../tests/support/local-test-db";
 import { syntheticServerEnv } from "../tests/support/browser-env";
+import { clearAmbientPgSettings, demoDatabaseUrl } from "./demo-database";
 
-const databaseUrl = localTestDatabaseUrl(process.env.TEST_DATABASE_URL);
+const databaseUrl = demoDatabaseUrl(localTestDatabaseUrl(process.env.TEST_DATABASE_URL));
+clearAmbientPgSettings();
 const pool = new Pool({ connectionString: databaseUrl });
 const exec = promisify(execFile);
 
