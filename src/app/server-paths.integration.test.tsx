@@ -19,7 +19,7 @@ vi.mock("next/navigation", () => ({ redirect: (url: string) => { throw new Error
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 import HomePage from "./page";
 import TransactionsPage from "./transactions/page";
-import { addAccount, addTransaction, getAccounts } from "../server/ledger-operations";
+import { addAccount, addTransaction, getAccounts, editTransaction, deleteTransaction, saveBatch, undoBatch, getTransactions, getChangeLog } from "../server/ledger-operations";
 import SignInPage from "./sign-in/page";
 import { signOut } from "./sign-out";
 import SplitPage from "./cards/[id]/split/page";
@@ -517,5 +517,62 @@ describe.sequential("Transactions server page", () => {
     expect(html).toContain("Synthetic Checking");
     expect(html).toContain("−$12.50");
     expect(html).toMatch(/href="\/transactions"[^>]*>Transactions<\/a>/);
+  });
+});
+
+describe.sequential("Transactions correction server operations", () => {
+  it("edits and deletes a transaction and a transfer, refusing invalid amounts, categories and accounts without writes", async () => {
+    await signIn();
+    await addAccount({ name: "Example Checking", kind: "checking" });
+    await addAccount({ name: "Example Savings", kind: "savings" });
+    const accounts = (await getAccounts())!;
+    const input = {
+      accountId: accounts[0].id, kind: "expense" as const, date: "2026-12-18",
+      payee: "Example Market", amountCents: -1250, source: "manual",
+      lines: [{ envelopeId: null, amountCents: -1250 }],
+    };
+    const created = await addTransaction(input);
+    if (!created || !("ok" in created)) throw new Error("Unable to create synthetic transaction");
+    const before = await getTransactions();
+    const log = await getChangeLog();
+    expect(await editTransaction(created.id, { ...input, amountCents: -1500 })).toEqual({ error: "Transaction lines must sum to the amount." });
+    expect(await editTransaction(created.id, { ...input, lines: [{ envelopeId: "missing", amountCents: -1250 }] })).toEqual({ error: "Choose a valid category." });
+    expect(await getTransactions()).toEqual(before);
+    expect(await getChangeLog()).toEqual(log);
+    expect(await editTransaction(created.id, { ...input, amountCents: -1500, lines: [{ envelopeId: null, amountCents: -1500 }] })).toEqual({ ok: true });
+    expect(renderToStaticMarkup(await TransactionsPage())).toContain("−$15.00");
+    expect(await deleteTransaction(created.id)).toEqual({ ok: true });
+    const transfer = { ...input, kind: "transfer" as const, otherAccountId: accounts[1].id, lines: [] };
+    const moved = await addTransaction(transfer);
+    if (!moved || !("ok" in moved)) throw new Error("Unable to create synthetic transfer");
+    const transferBefore = await getTransactions();
+    expect(await editTransaction(moved.id, { ...transfer, otherAccountId: "missing" })).toBeNull();
+    expect(await getTransactions()).toEqual(transferBefore);
+    expect(await editTransaction(moved.id, { ...transfer, amountCents: -1700 })).toEqual({ ok: true });
+    expect(renderToStaticMarkup(await TransactionsPage())).toContain("−$17.00");
+    expect(await deleteTransaction(moved.id)).toEqual({ ok: true });
+    expect(await getTransactions()).toEqual([]);
+  });
+
+  it("undoes an untouched batch and refuses a changed batch without further writes", async () => {
+    await signIn();
+    await addAccount({ name: "Example Checking", kind: "checking" });
+    const accounts = (await getAccounts())!;
+    const input = {
+      accountId: accounts[0].id, kind: "expense" as const, date: "2026-12-18",
+      payee: "Example Market", amountCents: -1250, source: "mcp",
+      lines: [{ envelopeId: null, amountCents: -1250 }],
+    };
+    const untouched = await saveBatch([input]);
+    const changed = await saveBatch([input]);
+    if (!untouched || !("ok" in untouched) || !changed || !("ok" in changed)) throw new Error("Unable to create synthetic batches");
+    expect(await undoBatch(untouched.batchId)).toEqual({ ok: true });
+    expect((await getTransactions())!.map((row) => row.id)).toEqual(changed.transactionIds);
+    expect(await editTransaction(changed.transactionIds[0], { ...input, amountCents: -1300, lines: [{ envelopeId: null, amountCents: -1300 }] })).toEqual({ ok: true });
+    const before = await getTransactions();
+    const log = await getChangeLog();
+    expect(await undoBatch(changed.batchId)).toEqual({ error: "This batch cannot be undone because its transactions have changed." });
+    expect(await getTransactions()).toEqual(before);
+    expect(await getChangeLog()).toEqual(log);
   });
 });
