@@ -67,12 +67,52 @@ git status --porcelain drizzle/
 database, exercises the actual auth handler and exported server page/action
 paths, and clears authentication tables in that disposable database. It fails
 when `TEST_DATABASE_URL` is missing or not the loopback test database. Tests
-never contact Resend, Neon or Vercel. There are no browser end-to-end journeys.
+never contact Resend, Neon or Vercel. Browser end-to-end journeys exercise the
+seeded Cards home, Upload through Split, and Reset using Chromium and Mailpit.
 
 Commit generated migrations with schema changes. Regeneration must leave
 `drizzle/` unchanged. A build works without any of the seven production settings
 and never migrates a database. CI runs the same install, lint, type, unit,
-migration, integration and build commands on pull requests and pushes to `main`.
+migration, integration, browser and build commands on pull requests and pushes
+to `main`.
+
+## Demo budget and browser journeys
+
+With Compose running and the local environment exported as above, migrate the
+development database and load a made-up budget:
+
+```sh
+mise exec -- pnpm db:migrate
+mise exec -- pnpm seed:demo
+mise exec -- pnpm dev
+```
+
+The seed **replaces all local budget rows** (folders, categories, cards, runs,
+mappings and notes) and preserves authentication rows. It accepts only the
+loopback `envelope_budgeting_dev` or `envelope_budgeting_test` database.
+Sign in at http://localhost:3000/sign-in with the configured synthetic address
+and follow the link in Mailpit at http://127.0.0.1:8025.
+
+The seeded Cards home contains:
+
+- Demo Upload — Upload, with no run.
+- Demo Reconcile — Reconcile, with an unreconciled balance.
+- Demo Categorize — Categorize, with uncategorized open rows.
+- Demo Done — Done, with a completed split.
+
+To run the browser suite, use the disposable test database and local Mailpit:
+
+```sh
+DATABASE_URL="$TEST_DATABASE_URL" mise exec -- pnpm db:migrate
+mise exec -- pnpm exec playwright install chromium
+mise exec -- pnpm test:e2e
+```
+
+The suite replaces the test budget, starts its own development server on
+127.0.0.1:3100, and signs in once using `owner@example.invalid` through Mailpit.
+The browser journeys use the resulting session. Stop any other process on
+port 3100 before running the suite. CI runs the same browser suite beside
+Postgres and Mailpit.
 
 ## Session-free database operations
 
