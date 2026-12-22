@@ -49,8 +49,13 @@ export function TransactionEditor({ transaction, accounts, tags, categories, sou
   const secondary = accounts.find((item) => item.id === otherAccount);
   const fromAccount = cents !== null && cents > 0 ? secondary : primary;
   const toAccount = cents !== null && cents > 0 ? primary : secondary;
-  const fromTag = tagNames.get(fromAccount?.tagId ?? "") ?? "untagged accounts";
-  const toTag = tagNames.get(toAccount?.tagId ?? "") ?? "untagged accounts";
+  function describeTag(tagId: string | null | undefined) {
+    if (!tagId) return "untagged accounts";
+    const name = tagNames.get(tagId);
+    return name === undefined ? "an unknown tag" : `tag “${name}”`;
+  }
+  const fromTag = describeTag(fromAccount?.tagId);
+  const toTag = describeTag(toAccount?.tagId);
   const sameDirection = cents !== null && lineTotal !== null && (lineTotal === BigInt(0) || Math.sign(cents) === (lineTotal < BigInt(0) ? -1 : 1));
   const magnitude = (value: bigint) => value < BigInt(0) ? -value : value;
   const displayTotal = lineTotal === null ? "" : money(sameDirection ? magnitude(lineTotal) : lineTotal);
@@ -132,7 +137,7 @@ export function TransactionEditor({ transaction, accounts, tags, categories, sou
         <label className="w-60">{cents !== null && cents > 0 ? "From account" : "To account"}<select className={fieldStyle} value={otherAccount} onChange={(event) => setOtherAccount(event.target.value)}>
           <option value="">Choose an account</option>{accounts.filter((value) => value.id !== account).map((value) => <option key={value.id} value={value.id}>{value.name}</option>)}
         </select></label>
-        <p className="min-w-60 flex-1 pb-2 font-normal text-gray-600">A transfer has no split lines. {fromAccount && toAccount && cents !== null && <>It moves {displayAmount} from {fromAccount.name} to {toAccount.name} and leaves envelopes unchanged. {fromTag !== toTag && <>It also moves {displayAmount} of Available from {fromTag} to {toTag}.</>}</>}</p>
+        <p className="min-w-60 flex-1 pb-2 font-normal text-gray-600">A transfer has no split lines. {fromAccount && toAccount && cents !== null && <>It moves {displayAmount} from {fromAccount.name} to {toAccount.name} and leaves envelopes unchanged. {fromAccount.tagId !== toAccount.tagId && <>It also moves {displayAmount} of Available from {fromTag} to {toTag}.</>}</>}</p>
       </div> : <section aria-label="Split lines">
         <h3>Split lines</h3>
         {lines.map((line, index) => <div key={line.key} className="mt-2 flex flex-wrap items-center gap-3">

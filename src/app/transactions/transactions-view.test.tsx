@@ -117,6 +117,24 @@ it("edits a transfer without category lines, shows a missing-account refusal, th
   expect(operations.deleteTransaction).toHaveBeenCalledWith("transfer");
 });
 
+it("distinguishes an actual tag named untagged accounts from an account without a tag", async () => {
+  await act(async () => root.render(<TransactionsView {...props}
+    tags={[{ id: "tag", name: "untagged accounts" }]}
+    accounts={[...props.accounts, { id: "same-tag", name: "Example Reserve", tagId: "tag" }]}
+  />));
+  await click(container.querySelector('button[aria-label="Edit Example Move"]')!);
+  const form = container.querySelector('form[aria-label="Edit transaction"]')!;
+  expect(form.textContent).toContain("Out of tag “untagged accounts”, into untagged accounts.");
+  expect(form.textContent).toContain("It also moves $12.50 of Available from tag “untagged accounts” to untagged accounts.");
+  const amount = [...form.querySelectorAll("input")].find((input) => input.parentElement?.textContent === "Amount")!;
+  await change(amount, "12.50");
+  expect(form.textContent).toContain("Out of untagged accounts, into tag “untagged accounts”.");
+  expect(form.textContent).toContain("It also moves $12.50 of Available from untagged accounts to tag “untagged accounts”.");
+  const other = [...form.querySelectorAll("select")].find((select) => select.parentElement?.textContent?.startsWith("From account"))!;
+  await change(other, "same-tag");
+  expect(form.textContent).not.toContain("It also moves");
+});
+
 it("limits the batch view, confirms undo before calling the operation and shows refusal or refreshes", async () => {
   operations.undoBatch.mockResolvedValueOnce({ error: "This batch cannot be undone because its transactions have changed." }).mockResolvedValueOnce({ ok: true });
   await act(async () => root.render(<TransactionsView {...props} />));
