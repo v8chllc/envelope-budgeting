@@ -45,8 +45,9 @@ export async function editEnvelope(id: string, input: EnvelopeInput): Promise<Re
 }
 
 export async function deleteEnvelope(id: string): Promise<Result> {
-  if (!await getSettingsSession()) return null;
-  return operations.deleteEnvelope(id);
+  const session = await getSettingsSession();
+  if (!session) return null;
+  return operations.deleteEnvelope(session.user.id, id);
 }
 
 export async function addCard(input: CardInput): Promise<Result> {
@@ -62,6 +63,7 @@ export async function editCard(id: string, input: CardInput): Promise<Result> {
 }
 
 export async function deleteCard(id: string): Promise<Result> {
-  if (!await getSettingsSession()) return null;
-  return operations.deleteCard(id);
+  const session = await getSettingsSession();
+  if (!session) return null;
+  return operations.deleteCard(session.user.id, id);
 }

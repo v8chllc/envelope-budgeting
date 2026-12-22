@@ -1,10 +1,11 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
-import { card, envelope, folder, payeeMapping, transactionNote } from "../db/budget-schema";
+import { budgetAccount, card, categoryTag, envelope, folder, payeeMapping, runRow, tag, transactionLine, transactionNote } from "../db/budget-schema";
 import { normalizeName } from "../lib/budget-name";
 import { compareNames, isFolderWithin } from "../lib/budget-tree";
 import { getDatabase } from "./database";
+import { appendChange, type LedgerActor, lockBudgetWrites } from "./ledger-write";
 
 export type Result = { ok: true } | { error: string } | null;
 type Transaction = Parameters<Parameters<ReturnType<typeof getDatabase>["transaction"]>[0]>[0];
@@ -35,14 +36,13 @@ async function mutate(kind: keyof typeof duplicate, action: (tx: Transaction) =>
       // All settings writers take this transaction-scoped lock before reading
       // ancestry. Waiting writers read the preceding commit, preventing cycles
       // from concurrent moves. No session-level lock survives the transaction.
-      await tx.execute(sql`select pg_advisory_xact_lock(169883, 2)`);
+      await lockBudgetWrites(tx);
       return action(tx);
     });
   } catch (error) {
     const code = databaseCode(error);
     if (code === "23505") return { error: duplicate[kind] };
     if (code === "23503" && kind === "folder") return { error: notEmpty };
-    if (code === "23503" && kind === "envelope") return { error: "This category is used in a card's latest run and can't be deleted." };
     throw new Error("Unable to update settings.");
   }
 }
@@ -105,14 +105,28 @@ async function writeEnvelope(userId: string, input: EnvelopeInput, mode: "add" |
 }
 export async function addEnvelope(userId: string, input: EnvelopeInput): Promise<Result> { return writeEnvelope(userId, input, "add"); }
 export async function editEnvelope(userId: string, id: string, input: EnvelopeInput): Promise<Result> { return writeEnvelope(userId, input, "edit", id); }
-export async function deleteEnvelope(id: string): Promise<Result> {
+export async function deleteEnvelope(userId: string, id: string, actor: LedgerActor = { kind: "user", id: userId }): Promise<Result> {
   return mutate("envelope", async (tx) => {
     if (typeof id !== "string") return null;
+    if ((await tx.select({ id: transactionLine.transactionId }).from(transactionLine).where(eq(transactionLine.envelopeId, id)).limit(1)).length) {
+      return { error: "This category is used by a transaction and can't be deleted." };
+    }
     if ((await tx.select({ id: payeeMapping.id }).from(payeeMapping).where(eq(payeeMapping.envelopeId, id)).limit(1)).length) {
       return { error: "This category is used by a mapping and can't be deleted." };
     }
     if ((await tx.select({ id: transactionNote.id }).from(transactionNote).where(eq(transactionNote.envelopeId, id)).limit(1)).length) {
       return { error: "This category is used by a note and can't be deleted." };
+    }
+    if ((await tx.select({ id: runRow.id }).from(runRow).where(eq(runRow.envelopeId, id)).limit(1)).length) {
+      return { error: "This category is used in a card's latest run and can't be deleted." };
+    }
+    const links = await tx.select({ envelopeId: categoryTag.envelopeId, tagId: categoryTag.tagId, owner: tag.userId })
+      .from(categoryTag).innerJoin(tag, eq(categoryTag.tagId, tag.id)).where(eq(categoryTag.envelopeId, id));
+    await tx.delete(categoryTag).where(eq(categoryTag.envelopeId, id));
+    for (const { owner, ...link } of links) {
+      await appendChange(tx, owner, actor, {
+        entity: "category_tag", entityId: JSON.stringify([id, link.tagId]), before: link, after: null,
+      });
     }
     const deleted = await tx.delete(envelope).where(eq(envelope.id, id)).returning({ id: envelope.id });
     return deleted.length ? { ok: true } : null;
@@ -136,10 +150,18 @@ async function writeCard(userId: string, input: CardInput, mode: "add" | "edit",
 }
 export async function addCard(userId: string, input: CardInput): Promise<Result> { return writeCard(userId, input, "add"); }
 export async function editCard(userId: string, id: string, input: CardInput): Promise<Result> { return writeCard(userId, input, "edit", id); }
-export async function deleteCard(id: string): Promise<Result> {
+export async function deleteCard(userId: string, id: string, actor: LedgerActor = { kind: "user", id: userId }): Promise<Result> {
   return mutate("card", async (tx) => {
     if (typeof id !== "string") return null;
-    const deleted = await tx.delete(card).where(eq(card.id, id)).returning({ id: card.id });
-    return deleted.length ? { ok: true } : null;
+    const [deleted] = await tx.delete(card).where(eq(card.id, id)).returning();
+    if (!deleted) return null;
+    if (deleted.defaultAccountId || deleted.defaultTagId) {
+      const [account] = deleted.defaultAccountId ? await tx.select().from(budgetAccount).where(eq(budgetAccount.id, deleted.defaultAccountId)) : [];
+      const [defaultTag] = deleted.defaultTagId ? await tx.select().from(tag).where(eq(tag.id, deleted.defaultTagId)) : [];
+      await appendChange(tx, account?.userId ?? defaultTag?.userId ?? userId, actor, {
+        entity: "card_defaults", entityId: id, before: deleted, after: null,
+      });
+    }
+    return { ok: true };
   });
 }

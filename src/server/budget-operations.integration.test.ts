@@ -14,6 +14,7 @@ vi.mock("./database", () => ({ getDatabase: () => database }));
 vi.mock("./auth", () => ({ getAuth: () => state.auth, getSettingsAuth: () => state.auth }));
 vi.mock("./env", () => ({ getServerConfig: () => state.config }));
 vi.mock("next/headers", () => ({ headers: async () => state.headers }));
+import * as ledger from "./ledger-operations";
 import { addCard, addEnvelope, addFolder, deleteCard, deleteEnvelope, deleteFolder, editCard, editEnvelope, editFolder, getBudgetTree, getCards } from "./budget-operations";
 
 const databaseUrl = localTestDatabaseUrl(process.env.TEST_DATABASE_URL);
@@ -46,8 +47,8 @@ async function signIn() {
   state.headers = new Headers({ cookie: cookie!.split(";")[0], origin: "http://localhost:3000" });
 }
 async function snapshot(budgetOnly = false) {
-  const tables = budgetOnly ? ['folder', 'envelope', 'card', 'run', 'run_row'] : ['folder', 'envelope', 'card', 'run', 'run_row', 'user', 'session', 'account', 'verification', 'rate_limit'];
-  return Promise.all(tables.map(async (name) => (await pool.query(`select * from "${name}" order by id`)).rows));
+  const tables = budgetOnly ? ['folder', 'envelope', 'card', 'run', 'run_row'] : ['folder', 'envelope', 'card', 'run', 'run_row', 'user', 'session', 'account', 'verification', 'rate_limit', 'budget_account', 'tag', 'ledger_transaction', 'import_batch', 'change_log'];
+  return Promise.all([...tables.map((name) => `select * from "${name}" order by id`), "select * from category_tag order by envelope_id, tag_id", "select * from transaction_line order by transaction_id, position"].map(async (query) => (await pool.query(query)).rows));
 }
 async function unchanged(action: () => Promise<unknown>, expected: unknown, budgetOnly = false) {
   const before = await snapshot(budgetOnly);
@@ -205,12 +206,21 @@ describe.sequential("authenticated settings operations", () => {
 
   it.each(["anonymous", "invalid", "expired", "removed"])("returns no data and changes nothing for every operation with a %s session", async (mode) => {
     await signIn(); const { home, food, groceries, card } = await seed();
+    await ledger.addTag({ name: "Example tag" });
+    const [tag] = (await ledger.getTags())!;
+    await ledger.addAccount({ name: "Example account", kind: "cash", tagId: tag.id });
+    const [account] = (await ledger.getAccounts())!;
     if (mode === "anonymous") state.headers = new Headers();
     if (mode === "invalid") state.headers = new Headers({ cookie: "better-auth.session_token=invalid" });
     if (mode === "expired") await pool.query('update "session" set expires_at = now() - interval \'1 day\'');
     if (mode === "removed") state.config = parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "" });
     for (const operation of [
       () => getBudgetTree(), () => getCards(),
+      () => ledger.getAccounts(), () => ledger.getTags(), () => ledger.getCategoryTags(), () => ledger.getCardDefaults(card.id),
+      () => ledger.addAccount({ name: "Other", kind: "checking" }), () => ledger.editAccount(account.id, { name: "Changed", kind: "cash" }),
+      () => ledger.deleteAccount(account.id), () => ledger.addTag({ name: "New tag" }), () => ledger.editTag(tag.id, { name: "Changed" }),
+      () => ledger.deleteTag(tag.id), () => ledger.setAccountTag(account.id, null), () => ledger.setCategoryTag(groceries.id, tag.id, true),
+      () => ledger.setCardDefaults(card.id, { accountId: account.id, tagId: tag.id }),
       () => addFolder({ name: "New", parentFolderId: null }), () => editFolder(food.id, { name: "Changed", parentFolderId: null }), () => deleteFolder(home.id),
       () => addEnvelope({ name: "New", folderId: null }), () => editEnvelope(groceries.id, { name: "Changed", folderId: home.id }), () => deleteEnvelope(groceries.id),
       () => addCard({ name: "New", format: "chase" }), () => editCard(card.id, { name: "Changed", format: "chase" }), () => deleteCard(card.id),
@@ -221,8 +231,10 @@ describe.sequential("authenticated settings operations", () => {
 it("writes Settings records for the authenticated user", async () => {
   await signIn();
   await seed();
+  await ledger.addAccount({ name: "Example", kind: "cash" });
+  await ledger.addTag({ name: "Example" });
   const owner = (await pool.query('select id from "user" where email = $1', ["owner@example.invalid"])).rows;
-  for (const table of ["folder", "envelope", "card"]) {
+  for (const table of ["folder", "envelope", "card", "budget_account", "tag"]) {
     expect((await pool.query(`select distinct user_id as id from ${table}`)).rows).toEqual(owner);
   }
 });
