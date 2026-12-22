@@ -18,6 +18,8 @@ vi.mock("next/headers", () => ({ headers: async () => state.headers }));
 vi.mock("next/navigation", () => ({ redirect: (url: string) => { throw new Error("REDIRECT " + url); }, notFound: () => { throw new Error("NOT_FOUND"); }, useRouter: () => ({ push: () => {}, refresh: () => {} }) }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 import HomePage from "./page";
+import TransactionsPage from "./transactions/page";
+import { addAccount, addTransaction, getAccounts } from "../server/ledger-operations";
 import SignInPage from "./sign-in/page";
 import { signOut } from "./sign-out";
 import SplitPage from "./cards/[id]/split/page";
@@ -487,5 +489,33 @@ describe.sequential("Split server paths", () => {
     expect(home).toContain("Done"); expect(home).toMatch(/href="\/cards\/amex\/split"[^>]*>View split<\/a>/);
     expect(home).toMatch(/href="\/cards\/amex\/upload"[^>]*>Upload export<\/a>/);
     expect(await submitMarkEntered("amex", loaded.id)).toEqual({ kind: "conflict" });
+  });
+});
+
+describe.sequential("Transactions server page", () => {
+  it("redirects missing, invalid and disallowed sessions", async () => {
+    await expect(TransactionsPage()).rejects.toThrow(/^REDIRECT \/sign-in$/);
+    state.headers = new Headers({ cookie: "better-auth.session_token=invalid" });
+    await expect(TransactionsPage()).rejects.toThrow(/^REDIRECT \/sign-in$/);
+    await signIn();
+    state.config = parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "" });
+    await expect(TransactionsPage()).rejects.toThrow(/^REDIRECT \/sign-in$/);
+  });
+
+  it("loads ledger data only for an allowed session", async () => {
+    await signIn();
+    expect(renderToStaticMarkup(await TransactionsPage())).toContain("No transactions yet");
+    expect(await addAccount({ name: "Synthetic Checking", kind: "checking" })).toEqual({ ok: true });
+    const accounts = await getAccounts();
+    expect(await addTransaction({
+      accountId: accounts![0].id, kind: "expense", date: "2026-12-18",
+      payee: "Example Market", amountCents: -1250, source: "manual",
+      lines: [{ envelopeId: null, amountCents: -1250 }],
+    })).toMatchObject({ ok: true });
+    const html = renderToStaticMarkup(await TransactionsPage());
+    expect(html).toContain("Example Market");
+    expect(html).toContain("Synthetic Checking");
+    expect(html).toContain("−$12.50");
+    expect(html).toMatch(/href="\/transactions"[^>]*>Transactions<\/a>/);
   });
 });
