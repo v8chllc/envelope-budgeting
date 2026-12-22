@@ -53,8 +53,7 @@ client state controls the presentation of sign-in and Settings forms.
 
 The five authentication tables are `user`, `session`, `account`, `verification`
 and `rate_limit`. They use adapter-compatible schema shapes and UTC-aware
-timestamps. The budgeting tables are `folder`, `envelope`, `card`, `run` and
-`run_row`, governed by [budget-model.md](budget-model.md). Committed Drizzle migrations are run
+timestamps. Budgeting and ledger tables are governed by [budget-model.md](budget-model.md). Committed Drizzle migrations are run
 explicitly, never as part of an application build.
 
 ## Financial data protection

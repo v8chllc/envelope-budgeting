@@ -8,10 +8,11 @@ them Categories. Only categories take transactions; folders do not.
 
 Names are trimmed before storage and must contain 1 to 100 characters. Names
 are unique per user, case-insensitively among sibling folders, within a folder for
-categories, and across cards. Top-level folders share one sibling set, and
-top-level categories share one category set. Folder and category names use
-separate sets: a folder and category may share a name under the same parent. Case-insensitive
-comparison uses Unicode simple case folding; the data's license is in
+categories, and across cards, accounts and tags in their respective name sets.
+Top-level folders share one sibling set, and top-level categories share one
+category set. Folder and category names use separate sets: a folder and
+category may share a name under the same parent. Case-insensitive comparison
+uses Unicode simple case folding; the data's license is in
 [third-party-notices.md](third-party-notices.md).
 
 A folder may move with its contents to another folder or the top level. It
@@ -29,7 +30,10 @@ Paths and depth are derived from parent references, not stored separately.
 
 A card stores its unique name and issuer format. The format is `amex` or
 `chase`, shown as American Express or Chase. It stores no mapping, date column
-or sign rule. Cards are listed alphabetically, case-insensitively.
+or sign rule. A card may store a default paying account and default tag,
+both nullable. These defaults are available to the future Record payment
+operation, which will pass them explicitly when saving a transaction. Cards
+are listed alphabetically, case-insensitively.
 
 ## Storage and operations
 
@@ -51,8 +55,9 @@ Each card has at most one `run`, enforced by a unique card reference. A run
 holds `uploaded_at`, `balance_cents` and optional `done_at`. A new upload replaces
 the previous run and all its rows in one transaction; no history is retained.
 Deleting a card cascades to its run and rows. Deleting a category referenced by
-any run row, mapping or note is refused without changing data. The error names
-a blocking use.
+any ledger transaction line, run row, mapping or note is refused without
+changing data. The error names an actual blocking use. Deleting an unused
+category removes and logs its tag links.
 
 A `run_row` holds its file-order position, calendar date, trimmed description,
 signed `amount_cents`, `open` (initially false), optional envelope reference
@@ -76,6 +81,108 @@ folders and categories, saved payee mappings and transaction notes, and other
 cards' runs and rows are preserved. Reset checks the session and current
 allowlist, shares the run and Settings transaction lock, and requires the
 confirmed run ID to still be current. A stale or failed reset reports an error.
+
+## Accounts, tags and ledger
+
+A `budget_account` has a name, a kind (checking, savings or cash), and at most
+one tag. It is separate from the authentication `account` table. Accounts have
+no stored balance. A starting balance is an adjustment transaction. An account
+cannot be deleted while it is referenced by either side of a ledger
+transaction or by a card's default paying account.
+
+Tags may be assigned to accounts and transactions, and multiple tags may be
+linked to a category through `category_tag`. A card may also hold a default
+tag. Removing a tag clears all account, card and transaction references and
+category links in one database transaction. Each changed row is logged.
+
+The ledger stores `ledger_transaction` rows with a primary account, calendar
+date, payee, signed amount in whole cents, kind (expense, income, transfer or
+adjustment), cleared status, notes, optional tag, source, optional source ID,
+and optional import batch. A transfer also names a distinct secondary account
+and has no lines. Every other kind has zero or more `transaction_line` rows
+whose signed amounts must sum exactly to its amount. A line carries an optional
+category. A missing category on a line leaves that amount in Available; a
+specified category must exist. Each line belongs to its transaction.
+
+On creation, an omitted transaction tag defaults to the primary account's
+tag. An explicitly supplied tag is honored, and explicit null leaves the
+transaction untagged. On edit, an omitted tag preserves the saved transaction
+tag. Tag changes affect filtering and reporting only. Account and category
+tags determine the tag breakdown of Available.
+
+The combination of account, source and nonempty source ID is unique. Null and
+empty source IDs are exempt. Source and source ID are immutable after saving.
+The ledger is independent of uploaded card run rows. A reset, upload or
+reconciliation does not create ledger transactions.
+
+### Change log and batch undo
+
+Each write to accounts, tags, category links, card defaults, transactions
+(including their lines) and import batches appends a `change_log` entry with
+the owning user, actor kind and ID, timestamp, optional batch ID, affected
+entity and its before and after values. Actor kinds identify a user, MCP key,
+import or system. A create has a null before value and a deletion a null after
+value. The change and its log entry commit together under the shared budget
+transaction lock. If logging fails, the write rolls back. The application does
+not update or delete logs, and the database rejects row updates and deletes on
+the change log.
+
+An `import_batch` groups transactions saved in one atomic operation. Invalid
+members or duplicate source IDs refuse the entire batch. Undo removes the
+batch's remaining transactions and logs each removal and the batch undo. The
+batch record and logs are retained. Changing any member's amount, primary or
+secondary account, date, kind or lines permanently makes the batch ineligible
+for undo. Reverting that edit or deleting the changed member does not restore
+eligibility. Changes to cleared status, notes, payee or tag, or deletion of an
+otherwise unedited member, do not block undo. Attempts to undo an ineligible
+or already undone batch change nothing.
+
+### Calculated balances
+
+All balances are calculated from one consistent ledger snapshot in whole
+cents. They are never persisted.
+
+- An account balance sums its signed transaction amounts. A transfer contributes
+  its amount to the primary account and the opposite amount to the secondary
+  account. Cleared balance applies the same rules to cleared transactions only.
+- A category balance sums every line assigned to that category. Uncategorized
+  lines contribute no category amount.
+- Overall Available is the sum of account balances minus the sum of category
+  balances.
+- Available for a tag is the balance of accounts carrying it minus the tag's
+  share of category balances. A category carrying several tags is split equally
+  in whole cents. Any remainder cents are allocated one at a time in
+  alphabetical tag-name order, keeping their sign. For example, 101 cents
+  over three tags yields 34, 34 and 33 cents; negative 5 cents yields
+  negative 2, negative 2 and negative 1 cents.
+- Untagged accounts and categories contribute to overall Available only.
+  Transfers between tagged accounts move Available between those tags without
+  changing the overall total.
+
+Calculations use exact integer arithmetic before converting results to the
+application's safe integer cents representation. An unrepresentable total is
+reported as an error instead of rounded silently.
+
+### Ownership and operations
+
+New top-level accounts, tags, ledger transactions, batches and log entries
+require a `user_id` referencing an existing auth user with deletion
+restricted. New account and tag names are case-insensitively unique per user.
+Transaction lines belong to their parent transaction; category tag links
+belong to their tag's user. Server actions validate the current allowed
+session and take the owner and user actor from it. Session-free database
+operations take the owner and actor explicitly so trusted server callers can
+use the same transaction and logging rules.
+
+Account, tag, transaction and batch reads, writes, balance calculations and
+log reads are scoped to that owner. References to another user's new records
+are treated as missing and no write is made. Existing categories and cards
+retain their current lookup contract pending the separate owner-scoping
+change. Tag links and ledger contributions to category balances are restricted
+to the caller's owner.
+
+The existing card-run demo seed refuses to reset categories or cards linked
+to ledger data or with ledger defaults. It does not seed or erase the ledger.
 
 ## Reconcile
 

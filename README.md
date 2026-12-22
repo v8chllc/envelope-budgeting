@@ -87,8 +87,9 @@ mise exec -- pnpm seed:demo
 mise exec -- pnpm dev
 ```
 
-The seed **replaces all local budget rows** (folders, categories, cards, runs,
-mappings and notes) and preserves authentication rows. It resolves the configured
+The seed **replaces local card-run budget rows** (folders, categories, cards, runs,
+mappings and notes) and preserves authentication and ledger rows. It refuses
+to replace categories or cards referenced by ledger data or card defaults. It resolves the configured
 synthetic allowlisted address on the reserved `.invalid` domain and creates its
 user if missing. It accepts only the loopback `envelope_budgeting_dev` or `envelope_budgeting_test` database.
 Sign in at http://localhost:3000/sign-in with the configured synthetic address

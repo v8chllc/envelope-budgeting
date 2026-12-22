@@ -91,3 +91,18 @@ it("accepts prior deployment card and category insert/delete shapes", async () =
   expect((await pool.query("select default_account_id, default_tag_id from card")).rows).toEqual([{ default_account_id: null, default_tag_id: null }]);
   await pool.query("delete from card where id = 'card'; delete from envelope where id = 'category'");
 });
+
+it("requires a known owner for transactions, batches and audit records", async () => {
+  await pool.query("insert into budget_account (id, user_id, name, kind) values ('account', 'a', 'Cash', 'cash')");
+  const inserts = [
+    "insert into import_batch(id, user_id) values ('batch', $1)",
+    `insert into ledger_transaction(id, user_id, account_id, kind, date, payee, amount_cents, source)
+      values ('transaction', $1, 'account', 'income', '2026-12-21', 'Example', 100, 'manual')`,
+    `insert into change_log(id, user_id, actor_kind, actor_id, entity, entity_id)
+      values ('log', $1, 'user', 'a', 'account', 'account')`,
+  ];
+  for (const insert of inserts) {
+    await expect(pool.query(insert, [null])).rejects.toMatchObject({ code: "23502" });
+    await expect(pool.query(insert, ["unknown"])).rejects.toMatchObject({ code: "23503" });
+  }
+});
