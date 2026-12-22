@@ -1,4 +1,6 @@
 import { expect, test } from "@playwright/test";
+import { Pool } from "pg";
+import { localTestDatabaseUrl } from "../support/local-test-db";
 import { browserEmail, browserOrigin } from "../support/browser-env";
 
 const mailpit = "http://127.0.0.1:8025";
@@ -10,7 +12,23 @@ async function messages(): Promise<Message[]> {
   return (await response.json()).messages ?? [];
 }
 
+async function demoOwnerSessionCount() {
+  const pool = new Pool({ connectionString: localTestDatabaseUrl(process.env.TEST_DATABASE_URL) });
+  try {
+    const result = await pool.query<{ count: number }>(`
+      select count(session.id)::int as count
+      from "user" left join session on session.user_id = "user".id
+      where "user".email = $1 group by "user".id
+    `, [browserEmail]);
+    if (result.rowCount !== 1) throw new Error("Missing synthetic demo owner.");
+    return result.rows[0].count;
+  } finally {
+    await pool.end();
+  }
+}
+
 test("sign in through Mailpit", async ({ page }) => {
+  const sessionsBefore = await demoOwnerSessionCount();
   const previous = new Set((await messages()).map((message) => message.ID));
   await page.goto("/sign-in");
   await page.getByLabel("Email address").fill(browserEmail);
@@ -37,5 +55,6 @@ test("sign in through Mailpit", async ({ page }) => {
     throw new Error("Unable to redeem local Mailpit sign-in link.");
   }
   await expect(page.getByRole("heading", { name: "Cards", exact: true })).toBeVisible();
+  expect(await demoOwnerSessionCount()).toBeGreaterThan(sessionsBefore);
   await page.context().storageState({ path: "playwright/.auth/user.json" });
 });

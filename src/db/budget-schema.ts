@@ -1,35 +1,44 @@
 import { sql } from "drizzle-orm";
 import { bigint, boolean, check, date, integer, pgTable, text, timestamp, uniqueIndex, type AnyPgColumn } from "drizzle-orm/pg-core";
+import { user } from "./auth-schema";
 
 export const folder = pgTable("folder", {
   id: text("id").primaryKey(),
+  userId: text("user_id").references(() => user.id, { onDelete: "restrict" }),
   name: text("name").notNull(),
   parentFolderId: text("parent_folder_id").references((): AnyPgColumn => folder.id, { onDelete: "restrict" }),
 }, (table) => [
   // Separate root and nested indexes make NULL parents unique as well.
-  uniqueIndex("folder_root_name_unique").on(sql`budget_case_fold(${table.name}) collate "C"`).where(sql`${table.parentFolderId} is null`),
-  uniqueIndex("folder_sibling_name_unique").on(table.parentFolderId, sql`budget_case_fold(${table.name}) collate "C"`).where(sql`${table.parentFolderId} is not null`),
+  uniqueIndex("folder_root_name_unique").on(table.userId, sql`budget_case_fold(${table.name}) collate "C"`).where(sql`${table.userId} is not null and ${table.parentFolderId} is null`),
+  uniqueIndex("folder_root_name_ownerless_unique").on(sql`budget_case_fold(${table.name}) collate "C"`).where(sql`${table.userId} is null and ${table.parentFolderId} is null`),
+  uniqueIndex("folder_sibling_name_unique").on(table.userId, table.parentFolderId, sql`budget_case_fold(${table.name}) collate "C"`).where(sql`${table.userId} is not null and ${table.parentFolderId} is not null`),
+  uniqueIndex("folder_sibling_name_ownerless_unique").on(table.parentFolderId, sql`budget_case_fold(${table.name}) collate "C"`).where(sql`${table.userId} is null and ${table.parentFolderId} is not null`),
   check("folder_name_valid", sql`length(btrim(${table.name})) > 0 and length(${table.name}) <= 100`),
 ]);
 
 export const envelope = pgTable("envelope", {
   id: text("id").primaryKey(),
+  userId: text("user_id").references(() => user.id, { onDelete: "restrict" }),
   name: text("name").notNull(),
   folderId: text("folder_id").references(() => folder.id, { onDelete: "restrict" }),
 }, (table) => [
-  uniqueIndex("envelope_root_name_unique").on(sql`budget_case_fold(${table.name}) collate "C"`).where(sql`${table.folderId} is null`),
-  uniqueIndex("envelope_folder_name_unique").on(table.folderId, sql`budget_case_fold(${table.name}) collate "C"`).where(sql`${table.folderId} is not null`),
+  uniqueIndex("envelope_root_name_unique").on(table.userId, sql`budget_case_fold(${table.name}) collate "C"`).where(sql`${table.userId} is not null and ${table.folderId} is null`),
+  uniqueIndex("envelope_root_name_ownerless_unique").on(sql`budget_case_fold(${table.name}) collate "C"`).where(sql`${table.userId} is null and ${table.folderId} is null`),
+  uniqueIndex("envelope_folder_name_unique").on(table.userId, table.folderId, sql`budget_case_fold(${table.name}) collate "C"`).where(sql`${table.userId} is not null and ${table.folderId} is not null`),
+  uniqueIndex("envelope_folder_name_ownerless_unique").on(table.folderId, sql`budget_case_fold(${table.name}) collate "C"`).where(sql`${table.userId} is null and ${table.folderId} is not null`),
   check("envelope_name_valid", sql`length(btrim(${table.name})) > 0 and length(${table.name}) <= 100`),
 ]);
 
 export const payeeMapping = pgTable("payee_mapping", {
   id: text("id").primaryKey(),
+  userId: text("user_id").references(() => user.id, { onDelete: "restrict" }),
   text: text("text").notNull(),
   envelopeId: text("envelope_id").notNull().references(() => envelope.id, { onDelete: "restrict" }),
 });
 
 export const transactionNote = pgTable("transaction_note", {
   id: text("id").primaryKey(),
+  userId: text("user_id").references(() => user.id, { onDelete: "restrict" }),
   text: text("text").notNull(),
   envelopeId: text("envelope_id").notNull().references(() => envelope.id, { onDelete: "restrict" }),
   amountCents: bigint("amount_cents", { mode: "number" }).notNull(),
@@ -38,10 +47,12 @@ export const transactionNote = pgTable("transaction_note", {
 
 export const card = pgTable("card", {
   id: text("id").primaryKey(),
+  userId: text("user_id").references(() => user.id, { onDelete: "restrict" }),
   name: text("name").notNull(),
   format: text("format", { enum: ["amex", "chase"] }).notNull(),
 }, (table) => [
-  uniqueIndex("card_name_unique").on(sql`budget_case_fold(${table.name}) collate "C"`),
+  uniqueIndex("card_name_unique").on(table.userId, sql`budget_case_fold(${table.name}) collate "C"`).where(sql`${table.userId} is not null`),
+  uniqueIndex("card_name_ownerless_unique").on(sql`budget_case_fold(${table.name}) collate "C"`).where(sql`${table.userId} is null`),
   check("card_format_valid", sql`${table.format} in ('amex', 'chase')`),
   check("card_name_valid", sql`length(btrim(${table.name})) > 0 and length(${table.name}) <= 100`),
 ]);

@@ -27,7 +27,7 @@ async function run(path?: string, dryRun = false, extraArgs: string[] = [], over
   const args = ["--import", "tsx", "scripts/seed-categories.mts", ...(path ? [path] : []), ...(dryRun ? ["--dry-run"] : []), ...extraArgs];
   try {
     // Next.js declares NODE_ENV as required globally; the CLI needs only this variable.
-    const env = { ...cliEnv, ...overrides } as unknown as NodeJS.ProcessEnv;
+    const env = { ...cliEnv, CATEGORY_SEED_USER_ID: "category-seed-owner", ...overrides } as unknown as NodeJS.ProcessEnv;
     const output = await exec(process.execPath, args, { env });
     return { code: 0, ...output };
   } catch (error) {
@@ -38,7 +38,10 @@ async function run(path?: string, dryRun = false, extraArgs: string[] = [], over
 async function snapshot() {
   return Promise.all(["folder", "envelope"].map(async (table) => (await pool.query(`select * from ${table} order by id`)).rows));
 }
-beforeEach(async () => { await pool.query("TRUNCATE envelope, folder CASCADE"); });
+beforeEach(async () => {
+  await pool.query("TRUNCATE envelope, folder CASCADE");
+  await pool.query('insert into "user" (id, name, email) values ($1, $2, $3) on conflict do nothing', ["category-seed-owner", "Synthetic", "category-seed@example.invalid"]);
+});
 afterAll(async () => {
   await pool.query("TRUNCATE envelope, folder CASCADE");
   await pool.end();
@@ -166,4 +169,11 @@ describe.sequential("category seed command", () => {
     expect(await snapshot()).toEqual([[], []]);
     expect(await run(await input(`${upper}:A\n${lower}:a`))).toEqual({ code: 1, stdout: "", stderr: "Line 2: duplicate category.\n" });
   });
+});
+
+it("writes folders and categories for the explicit seed owner", async () => {
+  expect((await run(fixture)).code).toBe(0);
+  for (const table of ["folder", "envelope"]) {
+    expect((await pool.query(`select distinct user_id from ${table}`)).rows).toEqual([{ user_id: "category-seed-owner" }]);
+  }
 });

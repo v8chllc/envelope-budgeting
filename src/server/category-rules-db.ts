@@ -23,14 +23,14 @@ async function categoryOptions(tx: Transaction) {
 export async function getMappings() {
   return getDatabase().transaction(async (tx) => {
     await tx.execute(sql`set transaction isolation level repeatable read, read only`);
-    return { rows: await tx.select().from(payeeMapping), categories: await categoryOptions(tx) };
+    return { rows: await tx.select({ id: payeeMapping.id, text: payeeMapping.text, envelopeId: payeeMapping.envelopeId }).from(payeeMapping), categories: await categoryOptions(tx) };
   });
 }
 
 export async function getNotes() {
   return getDatabase().transaction(async (tx) => {
     await tx.execute(sql`set transaction isolation level repeatable read, read only`);
-    return { rows: await tx.select().from(transactionNote), categories: await categoryOptions(tx) };
+    return { rows: await tx.select({ id: transactionNote.id, text: transactionNote.text, envelopeId: transactionNote.envelopeId, amountCents: transactionNote.amountCents, date: transactionNote.date }).from(transactionNote), categories: await categoryOptions(tx) };
   });
 }
 
@@ -59,7 +59,7 @@ async function categoryExists(tx: Transaction, id: unknown) {
   return typeof id === "string" && (await tx.select({ id: envelope.id }).from(envelope).where(eq(envelope.id, id))).length > 0;
 }
 
-export async function editMapping(id: string, input: MappingInput): Promise<Result> {
+export async function editMapping(userId: string, id: string, input: MappingInput): Promise<Result> {
   return mutate(async (tx) => {
     if (!validText(input?.text)) return { error: "Enter match text." };
     if (!await categoryExists(tx, input?.envelopeId)) return { error: "Choose a category." };
@@ -69,7 +69,7 @@ export async function editMapping(id: string, input: MappingInput): Promise<Resu
     if (mappings.some((row) => row.id !== id && normalizeMatchText(row.text) === normalizeMatchText(input.text))) {
       return { error: "Another mapping already uses this match text. Nothing was saved." };
     }
-    await tx.update(payeeMapping).set({ text: input.text, envelopeId: input.envelopeId }).where(eq(payeeMapping.id, id));
+    await tx.update(payeeMapping).set({ userId, text: input.text, envelopeId: input.envelopeId }).where(eq(payeeMapping.id, id));
     return { ok: true };
   });
 }
@@ -82,14 +82,14 @@ export async function deleteMapping(id: string): Promise<Result> {
   });
 }
 
-async function writeNote(input: NoteInput, mode: "add" | "edit", id?: string): Promise<Result> {
+async function writeNote(userId: string, input: NoteInput, mode: "add" | "edit", id?: string): Promise<Result> {
   return mutate(async (tx) => {
     if (!validText(input?.text)) return { error: "Enter payee text." };
     const amountCents = typeof input?.amount === "string" ? parseCents(input.amount) : null;
     if (amountCents === null) return { error: "Enter a valid amount, such as 12.50 or -12.50." };
     if (!validDate(input?.date)) return { error: "Enter a valid calendar date." };
     if (!await categoryExists(tx, input?.envelopeId)) return { error: "Choose a category." };
-    const values = { text: input.text, envelopeId: input.envelopeId, amountCents, date: input.date };
+    const values = { userId, text: input.text, envelopeId: input.envelopeId, amountCents, date: input.date };
     if (mode === "edit") {
       if (typeof id !== "string") return null;
       const changed = await tx.update(transactionNote).set(values).where(eq(transactionNote.id, id)).returning({ id: transactionNote.id });
@@ -101,8 +101,8 @@ async function writeNote(input: NoteInput, mode: "add" | "edit", id?: string): P
   });
 }
 
-export async function addNote(input: NoteInput): Promise<Result> { return writeNote(input, "add"); }
-export async function editNote(id: string, input: NoteInput): Promise<Result> { return writeNote(input, "edit", id); }
+export async function addNote(userId: string, input: NoteInput): Promise<Result> { return writeNote(userId, input, "add"); }
+export async function editNote(userId: string, id: string, input: NoteInput): Promise<Result> { return writeNote(userId, input, "edit", id); }
 
 export async function deleteNote(id: string): Promise<Result> {
   return mutate(async (tx) => {

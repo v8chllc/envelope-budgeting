@@ -11,16 +11,18 @@ import { addCard, addEnvelope, getBudgetTree, getCards } from "./budget-operatio
 import { getCardsHome, getReconcile, loadRun, markRunDone, setRowsEnvelope, setRowOpen } from "./run-operations-db";
 
 const pool = new Pool({ connectionString: localTestDatabaseUrl(process.env.TEST_DATABASE_URL) });
+const userId = "session-free-owner";
 const database = drizzle(pool, { schema });
 
 beforeEach(async () => {
   await pool.query('TRUNCATE "envelope", "folder", "card" CASCADE');
+  await pool.query('insert into "user" (id, name, email) values ($1, $2, $3) on conflict do nothing', [userId, "Synthetic", "session-free@example.invalid"]);
 });
 afterAll(async () => { await pool.end(); });
 
 it("takes a synthetic card from upload to Done without a session", async () => {
-  expect(await addEnvelope({ name: "Example category", folderId: null })).toEqual({ ok: true });
-  expect(await addCard({ name: "Example Amex", format: "amex" })).toEqual({ ok: true });
+  expect(await addEnvelope(userId, { name: "Example category", folderId: null })).toEqual({ ok: true });
+  expect(await addCard(userId, { name: "Example Amex", format: "amex" })).toEqual({ ok: true });
   const [category] = (await getBudgetTree()).envelopes;
   const [card] = await getCards();
 
@@ -37,7 +39,7 @@ it("takes a synthetic card from upload to Done without a session", async () => {
   }
   expect((await getCardsHome()).find((item) => item.id === card.id)?.run?.step).toBe("Categorize");
 
-  expect(await setRowsEnvelope(card.id, reconcile.rows.map((row) => row.id), category.id)).toEqual({ ok: true });
+  expect(await setRowsEnvelope(userId, card.id, reconcile.rows.map((row) => row.id), category.id)).toEqual({ ok: true });
   expect((await getCardsHome()).find((item) => item.id === card.id)?.run?.step).toBe("Split ready");
 
   expect(await markRunDone(card.id, reconcile.run.id)).toEqual({ ok: true });

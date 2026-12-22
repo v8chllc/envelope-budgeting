@@ -49,13 +49,15 @@ export function parseCategories(csv: string): CategoryRow[] {
   return rows;
 }
 
-export async function seedCategories(client: Client, rows: CategoryRow[], dryRun: boolean): Promise<string> {
+export async function seedCategories(client: Client, rows: CategoryRow[], dryRun: boolean, userId: string): Promise<string> {
   await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
   try {
     // Serialize with Settings writers, then inspect the state they committed.
     await client.query("select pg_advisory_xact_lock(169883, 2)");
     const existing = await client.query<{ present: boolean }>('select exists(select 1 from folder) or exists(select 1 from envelope) as present');
     if (existing.rows[0].present) throw new SeedError("Refusing to seed: folders or categories already exist.");
+    const owner = await client.query('select id from "user" where id = $1 for key share', [userId]);
+    if (!owner.rowCount) throw new SeedError("CATEGORY_SEED_USER_ID must identify an existing user.");
     const names = [...new Set(rows.flatMap((row) => row.names))];
     const folded = await client.query<{ name: string; folded: string }>("select name, budget_case_fold(name) as folded from unnest($1::text[]) as names(name)", [names]);
     const folds = new Map(folded.rows.map((row) => [row.name, row.folded]));
@@ -81,8 +83,8 @@ export async function seedCategories(client: Client, rows: CategoryRow[], dryRun
     }
     // All rows have been validated before the first insert.
     if (!dryRun) {
-      for (const folder of folders) await client.query('insert into folder (id, name, parent_folder_id) values ($1, $2, $3)', [folder.id, folder.name, folder.parentFolderId]);
-      for (const envelope of envelopes) await client.query('insert into envelope (id, name, folder_id) values ($1, $2, $3)', [envelope.id, envelope.name, envelope.folderId]);
+      for (const folder of folders) await client.query('insert into folder (id, name, parent_folder_id, user_id) values ($1, $2, $3, $4)', [folder.id, folder.name, folder.parentFolderId, userId]);
+      for (const envelope of envelopes) await client.query('insert into envelope (id, name, folder_id, user_id) values ($1, $2, $3, $4)', [envelope.id, envelope.name, envelope.folderId, userId]);
     }
     const lines = budgetTree(folders, envelopes).map((row) => `${"  ".repeat(row.depth)}${row.kind === "folder" ? "▾ " : ""}${row.name}`);
     lines.push(dryRun ? `Dry run: would create ${folders.length} folders and ${envelopes.length} categories.` : `Created ${folders.length} folders and ${envelopes.length} categories.`);

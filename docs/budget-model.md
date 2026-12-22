@@ -7,7 +7,7 @@ them Categories. Only categories take transactions; folders do not.
 ## Names and hierarchy
 
 Names are trimmed before storage and must contain 1 to 100 characters. Names
-are unique case-insensitively among sibling folders, within a folder for
+are unique per user, case-insensitively among sibling folders, within a folder for
 categories, and across cards. Top-level folders share one sibling set, and
 top-level categories share one category set. Folder and category names use
 separate sets: a folder and category may share a name under the same parent. Case-insensitive
@@ -33,7 +33,14 @@ or sign rule. Cards are listed alphabetically, case-insensitively.
 
 ## Storage and operations
 
-The `folder`, `envelope` and `card` tables carry no owner column. Every
+The `folder`, `envelope`, `card`, `payee_mapping` and `transaction_note`
+tables carry a `user_id` referencing the auth user with deletion restricted.
+Runs and run rows belong to their card's user. Writes take ownership from the
+session or the explicit seed owner. The migration backfills existing rows
+when exactly one user exists, otherwise refusing to migrate a nonempty budget.
+During the compatibility window, ownerless legacy writes are accepted and
+ownerless names retain their own unique naming scopes. A later migration
+will require ownership. Every
 Settings page and server operation validates the session and current allowlist
 before accessing budgeting data. Database constraints enforce case-insensitive
 name uniqueness, supported card formats and restrictive folder references.
@@ -197,6 +204,7 @@ issuer format. Invalid files or balances leave the existing run unchanged.
 Loading and Settings mutations share a transaction lock so card changes and
 replacement cannot conflict. The file name and original file are not persisted.
 
-Migrations are additive and run explicitly. The sponsor takes a manual Neon
-snapshot and runs the production migration after merge, following
+Migrations remain compatible with the previous deployment and run explicitly.
+The sponsor takes a manual Neon snapshot and runs the production migration
+before merge, following
 [deployment.md](deployment.md). Builds and deployments never run migrations.

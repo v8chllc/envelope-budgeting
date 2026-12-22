@@ -51,14 +51,17 @@ export async function getBudgetTree() {
   return getDatabase().transaction(async (tx) => {
     // One snapshot keeps envelopes and their folder ancestry consistent.
     await tx.execute(sql`set transaction isolation level repeatable read, read only`);
-    return { folders: await tx.select().from(folder), envelopes: await tx.select().from(envelope) };
+    return {
+      folders: await tx.select({ id: folder.id, name: folder.name, parentFolderId: folder.parentFolderId }).from(folder),
+      envelopes: await tx.select({ id: envelope.id, name: envelope.name, folderId: envelope.folderId }).from(envelope),
+    };
   });
 }
 export async function getCards() {
-  return (await getDatabase().select().from(card)).sort(compareNames);
+  return (await getDatabase().select({ id: card.id, name: card.name, format: card.format }).from(card)).sort(compareNames);
 }
 
-async function writeFolder(input: FolderInput, mode: "add" | "edit", id?: string): Promise<Result> {
+async function writeFolder(userId: string, input: FolderInput, mode: "add" | "edit", id?: string): Promise<Result> {
   return mutate("folder", async (tx) => {
     const normalized = normalizeName(input?.name);
     if ("error" in normalized) return normalized;
@@ -68,15 +71,15 @@ async function writeFolder(input: FolderInput, mode: "add" | "edit", id?: string
       const folders = await tx.select().from(folder);
       if (!folders.some((row) => row.id === id)) return null;
       if (isFolderWithin(input.parentFolderId, id, folders)) return { error: "A folder can't move into itself or a folder inside it." };
-      await tx.update(folder).set({ name: normalized.name, parentFolderId: input.parentFolderId }).where(eq(folder.id, id));
+      await tx.update(folder).set({ userId, name: normalized.name, parentFolderId: input.parentFolderId }).where(eq(folder.id, id));
     } else {
-      await tx.insert(folder).values({ id: randomUUID(), name: normalized.name, parentFolderId: input.parentFolderId });
+      await tx.insert(folder).values({ id: randomUUID(), userId, name: normalized.name, parentFolderId: input.parentFolderId });
     }
     return { ok: true };
   });
 }
-export async function addFolder(input: FolderInput): Promise<Result> { return writeFolder(input, "add"); }
-export async function editFolder(id: string, input: FolderInput): Promise<Result> { return writeFolder(input, "edit", id); }
+export async function addFolder(userId: string, input: FolderInput): Promise<Result> { return writeFolder(userId, input, "add"); }
+export async function editFolder(userId: string, id: string, input: FolderInput): Promise<Result> { return writeFolder(userId, input, "edit", id); }
 export async function deleteFolder(id: string): Promise<Result> {
   return mutate("folder", async (tx) => {
     if (typeof id !== "string") return null;
@@ -85,23 +88,23 @@ export async function deleteFolder(id: string): Promise<Result> {
   });
 }
 
-async function writeEnvelope(input: EnvelopeInput, mode: "add" | "edit", id?: string): Promise<Result> {
+async function writeEnvelope(userId: string, input: EnvelopeInput, mode: "add" | "edit", id?: string): Promise<Result> {
   return mutate("envelope", async (tx) => {
     const normalized = normalizeName(input?.name);
     if ("error" in normalized) return normalized;
     if (!validParent(input?.folderId) || !await parentExists(tx, input.folderId)) return null;
     if (mode === "edit") {
       if (typeof id !== "string") return null;
-      const changed = await tx.update(envelope).set({ name: normalized.name, folderId: input.folderId }).where(eq(envelope.id, id)).returning({ id: envelope.id });
+      const changed = await tx.update(envelope).set({ userId, name: normalized.name, folderId: input.folderId }).where(eq(envelope.id, id)).returning({ id: envelope.id });
       if (!changed.length) return null;
     } else {
-      await tx.insert(envelope).values({ id: randomUUID(), name: normalized.name, folderId: input.folderId });
+      await tx.insert(envelope).values({ id: randomUUID(), userId, name: normalized.name, folderId: input.folderId });
     }
     return { ok: true };
   });
 }
-export async function addEnvelope(input: EnvelopeInput): Promise<Result> { return writeEnvelope(input, "add"); }
-export async function editEnvelope(id: string, input: EnvelopeInput): Promise<Result> { return writeEnvelope(input, "edit", id); }
+export async function addEnvelope(userId: string, input: EnvelopeInput): Promise<Result> { return writeEnvelope(userId, input, "add"); }
+export async function editEnvelope(userId: string, id: string, input: EnvelopeInput): Promise<Result> { return writeEnvelope(userId, input, "edit", id); }
 export async function deleteEnvelope(id: string): Promise<Result> {
   return mutate("envelope", async (tx) => {
     if (typeof id !== "string") return null;
@@ -116,23 +119,23 @@ export async function deleteEnvelope(id: string): Promise<Result> {
   });
 }
 
-async function writeCard(input: CardInput, mode: "add" | "edit", id?: string): Promise<Result> {
+async function writeCard(userId: string, input: CardInput, mode: "add" | "edit", id?: string): Promise<Result> {
   return mutate("card", async (tx) => {
     const normalized = normalizeName(input?.name);
     if ("error" in normalized) return normalized;
     if (input?.format !== "amex" && input?.format !== "chase") return null;
     if (mode === "edit") {
       if (typeof id !== "string") return null;
-      const changed = await tx.update(card).set({ name: normalized.name, format: input.format }).where(eq(card.id, id)).returning({ id: card.id });
+      const changed = await tx.update(card).set({ userId, name: normalized.name, format: input.format }).where(eq(card.id, id)).returning({ id: card.id });
       if (!changed.length) return null;
     } else {
-      await tx.insert(card).values({ id: randomUUID(), name: normalized.name, format: input.format });
+      await tx.insert(card).values({ id: randomUUID(), userId, name: normalized.name, format: input.format });
     }
     return { ok: true };
   });
 }
-export async function addCard(input: CardInput): Promise<Result> { return writeCard(input, "add"); }
-export async function editCard(id: string, input: CardInput): Promise<Result> { return writeCard(input, "edit", id); }
+export async function addCard(userId: string, input: CardInput): Promise<Result> { return writeCard(userId, input, "add"); }
+export async function editCard(userId: string, id: string, input: CardInput): Promise<Result> { return writeCard(userId, input, "edit", id); }
 export async function deleteCard(id: string): Promise<Result> {
   return mutate("card", async (tx) => {
     if (typeof id !== "string") return null;
