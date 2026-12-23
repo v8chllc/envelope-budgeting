@@ -2,8 +2,8 @@
 
 A personal envelope-budgeting web app.
 
-The app provides magic-link sign-in, a server session gate, Settings for a
-folder/category tree and cards, issuer-export Upload, a Cards home showing each
+The app provides magic-link sign-in, MCP key onboarding, read-only MCP access,
+a server session gate, Settings for a folder/category tree and cards, issuer-export Upload, a Cards home showing each
 card's latest run, Reconcile with saved ticks and an editable balance, Categorize
 with saved category choices and optional remembered payee mappings, and a Split
 to enter manually in Goodbudget. Imports fill categories from saved notes and
@@ -88,12 +88,21 @@ mise exec -- pnpm dev
 ```
 
 The seed **replaces all local demo budget and ledger rows**, including the
-change log, and preserves authentication. It truncates the related budget
+change log, and preserves sign-in users and sessions. It truncates the related budget
 tables together before creating synthetic data. It resolves the configured
 synthetic allowlisted address on the reserved `.invalid` domain and creates its
 user if missing. It accepts only the loopback `envelope_budgeting_dev` or `envelope_budgeting_test` database.
 Sign in at http://localhost:3000/sign-in with the configured synthetic address
-and follow the link in Mailpit at http://127.0.0.1:8025.
+and follow the link in Mailpit at http://127.0.0.1:8025. Each default seed
+creates a fresh random MCP key for the demo owner without printing it. To
+exercise onboarding with no key, use the same loopback configuration and run:
+
+```sh
+mise exec -- pnpm seed:demo --without-key
+```
+
+This option removes the demo owner's current key, if present. Other users'
+keys and all sign-in sessions are preserved.
 
 The seeded Cards home contains:
 
@@ -116,10 +125,52 @@ mise exec -- pnpm test:e2e
 ```
 
 The suite replaces the test budget, starts its own development server on
-127.0.0.1:3100, and signs in once using `owner@example.invalid` through Mailpit.
-The browser journeys use the resulting session. Stop any other process on
-port 3100 before running the suite. CI runs the same browser suite beside
+127.0.0.1:3100, and signs in using `owner@example.invalid` through Mailpit.
+Setup exercises both seeded-key sign-in and keyless onboarding and replacement.
+The remaining browser journeys use the resulting session. Stop any other
+process on port 3100 before running the suite. CI runs the same browser suite beside
 Postgres and Mailpit.
+
+## Connect Claude Code
+
+Sign in using an allowed address. If you have no MCP key, the app redirects
+to onboarding. Choose **Create key**, copy the key or the ready-made Claude
+Code command, and choose **I’ve saved my key** to continue.
+
+The following example uses a placeholder and the production app origin.
+Use the configuration displayed by your app for its actual origin.
+
+```sh
+claude mcp add --transport http envelope-budgeting \
+    https://budget.v8ch.com/api/mcp \
+    --header "Authorization: Bearer YOUR_MCP_KEY"
+```
+
+Save the key privately. The app displays it once and stores only its hash.
+Claude Code saves the connection locally by default. Avoid putting real keys
+in a shared configuration, repository, terminal logs or screenshots.
+
+In Claude Code, open `/mcp` to check the connection, then ask it to list your
+accounts or summarize transactions. The server provides these read-only
+tools:
+
+- `get_accounts`, `get_categories`, `get_tags`, `get_balances`, `get_batches`
+- `get_transactions` with optional `accountId`, inclusive calendar dates
+  `from` and `to`, `categoryId` (any transaction line), and `tagId` filters.
+
+Account, tag, batch and transaction reads use the key owner's data.
+Categories and balances follow the application's current read operations.
+Amounts and balances are in whole cents.
+
+Open **Settings › Claude** to see when the key was created and last used.
+Choose **Replace key** and confirm to revoke the old key immediately. Copy the
+new configuration before selecting **Done**. Remove the existing Claude Code
+connection with `claude mcp remove envelope-budgeting` in the same scope, then
+add the connection using the new configuration.
+
+To inspect the onboarding and replacement screens, run the local demo seed
+with `--without-key`, sign in through Mailpit, create and save the key, and
+replace it in Settings › Claude.
 
 ## Inspect Transactions
 

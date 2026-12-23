@@ -53,6 +53,13 @@ export async function replaceMcpKey(userId: string) {
   });
 }
 
+/** Trusted sandbox callers can remove the demo owner's credential. */
+export async function removeMcpKey(userId: string) {
+  return withKeyDatabase(async () => {
+    await getDatabase().delete(mcpKey).where(eq(mcpKey.userId, userId));
+  });
+}
+
 export async function authenticateMcpKey(key: string | null) {
   if (!key || !/^[0-9a-f]{64}$/.test(key)) return null;
   return withKeyDatabase(async () => getDatabase().transaction(async (tx) => {
