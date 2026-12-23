@@ -104,6 +104,7 @@ export const run = pgTable("run", {
   uploadedAt: timestamp("uploaded_at", { withTimezone: true }).defaultNow().notNull(),
   balanceCents: bigint("balance_cents", { mode: "number" }).notNull(),
   doneAt: timestamp("done_at", { withTimezone: true }),
+  recordedPaymentId: text("recorded_payment_id").references(() => ledgerTransaction.id, { onDelete: "set null" }).unique(),
 });
 
 export const runRow = pgTable("run_row", {

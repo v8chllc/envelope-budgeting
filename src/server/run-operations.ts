@@ -5,7 +5,7 @@ import type { BulkCategorySelection } from "../lib/bulk-category-selection";
 import { parseCents } from "../lib/transformers/shared";
 import { fileTooLarge } from "../lib/upload-limit";
 import * as operations from "./run-operations-db";
-import type { LoadResult, ReconcileResult } from "./run-operations-db";
+import type { LoadResult, ReconcileResult, PaymentSelection, RecordPaymentResult } from "./run-operations-db";
 import { getSettingsSession } from "./session";
 
 export type { LoadError, LoadResult, RunStep, CategoryOption, ReconcileResult } from "./run-operations-db";
@@ -83,4 +83,10 @@ export async function markRunDone(cardId: string, expectedRunId: string): Promis
   const session = await getSettingsSession();
   if (!session) return null;
   return operations.markRunDone(session.user.id, cardId, expectedRunId);
+}
+
+export async function recordPayment(cardId: string, expectedRunId: string, selection: PaymentSelection): Promise<RecordPaymentResult> {
+  const session = await getSettingsSession();
+  if (!session) return null;
+  return operations.recordPayment(session.user.id, cardId, expectedRunId, selection);
 }

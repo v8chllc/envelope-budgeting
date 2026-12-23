@@ -15,7 +15,7 @@ vi.mock("./auth", () => ({ getAuth: () => state.auth, getSettingsAuth: () => sta
 vi.mock("./env", () => ({ getServerConfig: () => state.config }));
 vi.mock("next/headers", () => ({ headers: async () => state.headers }));
 import { addCard, getCards } from "./budget-operations";
-import { getCardsHome, getCategorize, getSplit, getReconcile, loadRun, markRunDone, resetRun, setRowEnvelope, setRowOpen, setRowsEnvelope, updateRunBalance } from "./run-operations";
+import { getCardsHome, getCategorize, getSplit, getReconcile, loadRun, markRunDone, recordPayment, resetRun, setRowEnvelope, setRowOpen, setRowsEnvelope, updateRunBalance } from "./run-operations";
 import * as ledger from "./ledger-operations";
 import { amex } from "../lib/transformers/amex";
 import { chase } from "../lib/transformers/chase";
@@ -698,4 +698,106 @@ it("keeps the ledger and its logs intact through upload, reconciliation, split a
   } finally {
     await pool.query('TRUNCATE "user", "folder", "card" CASCADE');
   }
+});
+
+describe("record split payment", () => {
+  async function readyRun() {
+    await signIn();
+    const owner = await fixtureOwnerId();
+    const { amexCard } = await seedCards();
+    await pool.query(`insert into envelope (id, name, user_id) values ('charge', 'Charge category', $1), ('refund', 'Refund category', $1);
+      `, [owner]);
+    await pool.query("insert into budget_account (id, name, kind, user_id) values ('checking', 'Example checking', 'checking', $1), ('savings', 'Example savings', 'savings', $1), ('cash', 'Example cash', 'cash', $1)", [owner]);
+    await pool.query("insert into tag (id, name, user_id) values ('default-tag', 'Default tag', $1), ('chosen-tag', 'Chosen tag', $1)", [owner]);
+    await pool.query("update card set default_account_id = 'checking', default_tag_id = 'default-tag' where id = $1", [amexCard.id]);
+    await pool.query("insert into run (id, card_id, balance_cents) values ('ready-run', $1, 700)", [amexCard.id]);
+    await pool.query(`insert into run_row (id, run_id, position, date, description, amount_cents, open, envelope_id) values
+      ('charge1', 'ready-run', 1, '2026-12-20', 'Example charge', 900, true, 'charge'),
+      ('charge2', 'ready-run', 2, '2026-12-20', 'Example charge', 100, true, 'charge'),
+      ('refund1', 'ready-run', 3, '2026-12-20', 'Example refund', -300, true, 'refund')`);
+    return { cardId: amexCard.id, owner, runId: "ready-run", selection: { accountId: "savings", tagId: "chosen-tag", date: "2026-12-23" } };
+  }
+
+  it("records the signed category sums once, preserves defaults and Done, and permits recording after deletion", async () => {
+    const { cardId, runId, selection } = await readyRun();
+    const results = await Promise.all([recordPayment(cardId, runId, selection), recordPayment(cardId, runId, selection)]);
+    expect(results.filter(result => result && "ok" in result)).toHaveLength(1);
+    const [payment] = await database.select().from(schema.ledgerTransaction);
+    expect(payment).toMatchObject({ accountId: "savings", tagId: "chosen-tag", date: selection.date, amountCents: -700, kind: "expense", source: "card_payment", payee: "Example Amex payment", cleared: false });
+    expect(await database.select().from(schema.transactionLine)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ envelopeId: "charge", amountCents: -1000 }),
+      expect.objectContaining({ envelopeId: "refund", amountCents: 300 }),
+    ]));
+    expect(await database.select().from(schema.transactionLine)).toHaveLength(2);
+    expect(await database.select().from(schema.changeLog)).toEqual([expect.objectContaining({ entity: "transaction", entityId: payment.id, before: null })]);
+    expect(await database.select().from(schema.run)).toEqual([expect.objectContaining({ recordedPaymentId: payment.id, doneAt: null })]);
+    expect(await ledger.getCardDefaults(cardId)).toEqual({ accountId: "checking", tagId: "default-tag" });
+    expect(await markRunDone(cardId, runId)).toEqual({ ok: true });
+    const [done] = await database.select().from(schema.run);
+    expect(done.doneAt).not.toBeNull();
+    expect(await ledger.deleteTransaction(payment.id)).toEqual({ ok: true });
+    expect(await database.select().from(schema.run)).toEqual([expect.objectContaining({ recordedPaymentId: null, doneAt: done.doneAt })]);
+    expect(await recordPayment(cardId, runId, { ...selection, tagId: null })).toMatchObject({ ok: true });
+    expect(await database.select().from(schema.run)).toEqual([expect.objectContaining({ doneAt: done.doneAt })]);
+    expect(await database.select().from(schema.ledgerTransaction)).toEqual([expect.objectContaining({ tagId: null })]);
+    const payments = await database.select().from(schema.ledgerTransaction);
+    const lines = await database.select().from(schema.transactionLine);
+    expect(await resetRun(cardId, runId)).toEqual({ ok: true });
+    expect(await database.select().from(schema.ledgerTransaction)).toEqual(payments);
+    expect(await database.select().from(schema.transactionLine)).toEqual(lines);
+  });
+
+  it("refuses stale, incomplete, nonpositive, invalid and unauthorized selections without saving", async () => {
+    const { cardId, runId, selection } = await readyRun();
+    await pool.query(`insert into "user" (id, name, email) values ('other','Other','other@example.invalid');
+      insert into budget_account (id, name, kind, user_id) values ('not-owned', 'Foreign checking', 'checking', 'other');
+      insert into tag (id, name, user_id) values ('not-owned', 'Foreign tag', 'other');
+      insert into card (id, name, format, user_id) values ('not-owned', 'Foreign card', 'amex', 'other');`);
+    const before = await runSnapshot();
+    expect(await recordPayment(cardId, "stale", selection)).toHaveProperty("error");
+    expect(await recordPayment("not-owned", runId, selection)).toBeNull();
+    expect(await recordPayment(cardId, runId, { ...selection, accountId: "cash" })).toHaveProperty("error");
+    expect(await recordPayment(cardId, runId, { ...selection, accountId: "not-owned" })).toHaveProperty("error");
+    expect(await recordPayment(cardId, runId, { ...selection, tagId: "not-owned" })).toBeNull();
+    expect(await recordPayment(cardId, runId, { ...selection, date: "2026-02-30" })).toHaveProperty("error");
+    expect(await runSnapshot()).toEqual(before);
+    await pool.query("update run set balance_cents=701 where id='ready-run'");
+    expect(await recordPayment(cardId, runId, selection)).toHaveProperty("error");
+    await pool.query("update run set balance_cents=700 where id='ready-run'; update run_row set envelope_id=null where id='charge1'");
+    expect(await recordPayment(cardId, runId, selection)).toHaveProperty("error");
+    await pool.query("update run_row set envelope_id='charge', amount_cents= -100 where id='charge1'; update run set balance_cents=-300 where id='ready-run'");
+    expect(await recordPayment(cardId, runId, selection)).toHaveProperty("error");
+    state.headers = new Headers();
+    expect(await recordPayment(cardId, runId, selection)).toBeNull();
+    expect(await database.select().from(schema.ledgerTransaction)).toEqual([]);
+    expect(await database.select().from(schema.changeLog)).toEqual([]);
+  });
+
+  it("rolls back payment, lines and log when linking fails, and leaves the payment after replacement", async () => {
+    const { cardId, runId, selection } = await readyRun();
+    await pool.query("alter table run add constraint test_link_failure check (recorded_payment_id is null)");
+    try {
+      await expect(recordPayment(cardId, runId, selection)).rejects.toThrow("Unable to record this payment.");
+      expect(await database.select().from(schema.ledgerTransaction)).toEqual([]);
+      expect(await database.select().from(schema.transactionLine)).toEqual([]);
+      expect(await database.select().from(schema.changeLog)).toEqual([]);
+    } finally {
+      await pool.query("alter table run drop constraint test_link_failure");
+    }
+    expect(await recordPayment(cardId, runId, selection)).toMatchObject({ ok: true });
+    const payments = await database.select().from(schema.ledgerTransaction);
+    const lines = await database.select().from(schema.transactionLine);
+    expect(await loadRun(cardId, upload("amex-platinum"))).toEqual({ ok: true });
+    expect(await database.select().from(schema.run)).toEqual([expect.objectContaining({ recordedPaymentId: null })]);
+    expect(await database.select().from(schema.ledgerTransaction)).toEqual(payments);
+    expect(await database.select().from(schema.transactionLine)).toEqual(lines);
+    const replacement = await getReconcile(cardId);
+    if (replacement?.kind !== "run") throw new Error("Expected replacement run");
+    const charge = replacement.rows.find(row => row.amountCents > 0)!;
+    expect(await setRowOpen(cardId, charge.id, true)).toEqual({ ok: true });
+    expect(await updateRunBalance(cardId, (charge.amountCents / 100).toFixed(2), replacement.run.id)).toEqual({ ok: true });
+    expect(await setRowEnvelope(cardId, charge.id, "charge")).toEqual({ ok: true });
+    expect(await recordPayment(cardId, replacement.run.id, selection)).toMatchObject({ ok: true });
+    expect(await database.select().from(schema.ledgerTransaction)).toHaveLength(2);
+  });
 });

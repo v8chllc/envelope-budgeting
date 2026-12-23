@@ -43,7 +43,7 @@ it("migrates a populated prior deployment and lets its legacy writer finish befo
     "select id, name, user_id, format from card order by id",
     "select * from folder order by id",
     "select * from envelope order by id",
-    "select * from run order by id",
+    "select id, card_id, uploaded_at, balance_cents, done_at from run order by id",
     "select * from run_row order by id",
     "select * from payee_mapping order by id",
     "select * from transaction_note order by id",
@@ -81,4 +81,18 @@ it("migrates a populated prior deployment and lets its legacy writer finish befo
     delete from card where id = 'old-client';
   `);
   expect((await pool.query("select id from run where id = 'old-run'")).rows).toEqual([]);
+});
+
+
+it("adds an empty payment link to existing runs without changing the prior deployment's writes", async () => {
+  await resetSchema();
+  await new PgDialect().migrate(migrations.slice(0, 11), db._.session as unknown as Parameters<PgDialect["migrate"]>[1], config);
+  await pool.query(`insert into "user" (id, name, email) values ('owner','Example','owner@example.invalid');
+    insert into card (id, name, format, user_id) values ('card','Example card','amex','owner');
+    insert into run (id, card_id, balance_cents, done_at) values ('run','card',100,now());`);
+  const before = (await pool.query("select * from run")).rows;
+  await migrate(db, config);
+  expect((await pool.query("select * from run")).rows).toEqual(before.map(row => ({ ...row, recorded_payment_id: null })));
+  await pool.query("update run set balance_cents = 200 where id = 'run'");
+  expect((await pool.query("select balance_cents, recorded_payment_id from run")).rows).toEqual([{ balance_cents: "200", recorded_payment_id: null }]);
 });
