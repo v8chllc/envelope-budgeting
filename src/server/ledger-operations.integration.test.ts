@@ -667,10 +667,10 @@ it("matches legacy batch rows, keeps fingerprints across edits, and allows impor
   expect((await ledger.previewImport("a", [row, row])).rows.map(({ status }) => status)).toEqual(["skipped", "added"]);
 });
 
-it("refuses foreign and ownerless import categories and accounts", async () => {
+it("refuses foreign import categories and accounts", async () => {
   const { account } = await seed();
   const other = await seed("b");
-  await pool.query("insert into envelope (id, name, user_id) values ('foreign', 'Foreign category', 'b'), ('ownerless', 'Ownerless category', null)");
+  await pool.query("insert into envelope (id, name, user_id) values ('foreign', 'Foreign category', 'b')");
   const row = {
     accountId: account.id, kind: "expense", date: "2026-12-20", payee: "Example market", amountCents: -400,
     source: "example-bank", lines: [{ envelopeId: null, amountCents: -400 }],
@@ -678,9 +678,8 @@ it("refuses foreign and ownerless import categories and accounts", async () => {
   const preview = await ledger.previewImport("a", [
     { ...row, accountId: other.account.id },
     { ...row, lines: [{ envelopeId: "foreign", amountCents: -400 }] },
-    { ...row, lines: [{ envelopeId: "ownerless", amountCents: -400 }] },
   ]);
-  expect(preview.rows).toEqual(Array.from({ length: 3 }, () => ({ status: "refused", reason: "Record not found." })));
+  expect(preview.rows).toEqual(Array.from({ length: 2 }, () => ({ status: "refused", reason: "Record not found." })));
 });
 
 it("preserves export occurrence ordinals when a refused row is repaired later", async () => {

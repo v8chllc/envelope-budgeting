@@ -38,13 +38,10 @@ are listed alphabetically, case-insensitively.
 ## Storage and operations
 
 The `folder`, `envelope`, `card`, `payee_mapping` and `transaction_note`
-tables carry a `user_id` referencing the auth user with deletion restricted.
+tables require a `user_id` referencing the auth user with deletion restricted.
 Runs and run rows belong to their card's user. Writes take ownership from the
-session, the authenticated MCP key or the explicit seed owner. The migration backfills existing rows
-when exactly one user exists, otherwise refusing to migrate a nonempty budget.
-During the compatibility window, ownerless legacy writes are accepted and
-ownerless names retain their own unique naming scopes. A later migration
-will require ownership. Every
+session, the authenticated MCP key or the explicit seed owner. The migration backfills remaining ownerless rows when exactly one user
+exists, otherwise refusing to migrate while ownerless rows remain. Every
 Settings page and server operation validates the session and current allowlist
 before accessing budgeting data. Database constraints enforce case-insensitive
 name uniqueness, supported card formats and restrictive folder references.

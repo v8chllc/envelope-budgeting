@@ -4,7 +4,7 @@ import { user } from "./auth-schema";
 
 export const folder = pgTable("folder", {
   id: text("id").primaryKey(),
-  userId: text("user_id").references(() => user.id, { onDelete: "restrict" }),
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "restrict" }),
   name: text("name").notNull(),
   parentFolderId: text("parent_folder_id").references((): AnyPgColumn => folder.id, { onDelete: "restrict" }),
 }, (table) => [
@@ -18,7 +18,7 @@ export const folder = pgTable("folder", {
 
 export const envelope = pgTable("envelope", {
   id: text("id").primaryKey(),
-  userId: text("user_id").references(() => user.id, { onDelete: "restrict" }),
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "restrict" }),
   name: text("name").notNull(),
   folderId: text("folder_id").references(() => folder.id, { onDelete: "restrict" }),
 }, (table) => [
@@ -31,14 +31,14 @@ export const envelope = pgTable("envelope", {
 
 export const payeeMapping = pgTable("payee_mapping", {
   id: text("id").primaryKey(),
-  userId: text("user_id").references(() => user.id, { onDelete: "restrict" }),
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "restrict" }),
   text: text("text").notNull(),
   envelopeId: text("envelope_id").notNull().references(() => envelope.id, { onDelete: "restrict" }),
 });
 
 export const transactionNote = pgTable("transaction_note", {
   id: text("id").primaryKey(),
-  userId: text("user_id").references(() => user.id, { onDelete: "restrict" }),
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "restrict" }),
   text: text("text").notNull(),
   envelopeId: text("envelope_id").notNull().references(() => envelope.id, { onDelete: "restrict" }),
   amountCents: bigint("amount_cents", { mode: "number" }).notNull(),
@@ -75,7 +75,7 @@ export const categoryTag = pgTable("category_tag", {
 
 export const card = pgTable("card", {
   id: text("id").primaryKey(),
-  userId: text("user_id").references(() => user.id, { onDelete: "restrict" }),
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "restrict" }),
   name: text("name").notNull(),
   format: text("format", { enum: ["amex", "chase"] }).notNull(),
   defaultAccountId: text("default_account_id").references(() => budgetAccount.id, { onDelete: "restrict" }),

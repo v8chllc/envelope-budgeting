@@ -26,6 +26,9 @@ Agents never run production migrations or change provider settings.
 
 1. Review the committed migration. Schema changes must be compatible with the
    previous deployment, since it may continue serving while the migration runs.
+   A migration that locks budget tables first takes the budget writer lock
+   (`pg_advisory_xact_lock(169883, 2)`), then locks tables in the order card
+   and rules, then folder, then envelope.
 2. Take a manual Neon snapshot before every production migration. Neon Free's
    six-hour restore window supplements this snapshot.
 3. From a terminal, supply `DATABASE_URL` using Neon's direct, non-pooled

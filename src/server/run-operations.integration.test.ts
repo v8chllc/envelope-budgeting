@@ -40,6 +40,11 @@ beforeEach(async () => {
   state.headers = new Headers(); state.config = config; links.length = 0;
 });
 afterAll(async () => { await pool.end(); });
+async function fixtureOwnerId(): Promise<string> {
+  const { rows } = await pool.query<{ id: string }>('select id from "user" where email = $1', ["owner@example.invalid"]);
+  if (rows.length !== 1) throw new Error("Expected one fixture owner");
+  return rows[0].id;
+}
 async function signIn() {
   const auth = state.auth as ReturnType<typeof betterAuth>;
   expect((await auth.handler(new Request("http://localhost:3000/api/auth/sign-in/magic-link", {
@@ -262,7 +267,7 @@ describe.sequential("authenticated run operations", () => {
     await signIn();
     for (const name of ["E Done", "C Categorize", "A Upload", "D Split", "B Reconcile"]) await addCard({ name, format: "amex" });
     const cards = (await getCards())!;
-    await database.insert(schema.envelope).values({ id: "category", name: "Example" });
+    await database.insert(schema.envelope).values({ userId: await fixtureOwnerId(), id: "category", name: "Example" });
     for (const selected of cards.slice(1)) {
       await database.insert(schema.run).values({ id: selected.id, cardId: selected.id, balanceCents: selected.name === "B Reconcile" ? 500 : 1000, doneAt: selected.name === "E Done" ? new Date("2026-11-14T18:00:00Z") : null });
       await database.insert(schema.runRow).values([
@@ -282,7 +287,7 @@ describe.sequential("authenticated run operations", () => {
   });
   it("saves an envelope only on the current card's open row and leaves every other row unchanged", async () => {
     await signIn(); const { amexCard, chaseCard } = await seedCards();
-    await database.insert(schema.envelope).values({ id: "example-category", name: "Example category" });
+    await database.insert(schema.envelope).values({ userId: await fixtureOwnerId(), id: "example-category", name: "Example category" });
     await loadRun(amexCard.id, upload("amex-platinum"));
     await loadRun(chaseCard.id, upload("chase"));
     const loaded = await getReconcile(amexCard.id);
@@ -311,8 +316,8 @@ describe.sequential("authenticated run operations", () => {
     await signIn();
     const { amexCard, chaseCard } = await seedCards();
     await database.insert(schema.envelope).values([
-      { id: "dining", name: "Dining" },
-      { id: "groceries", name: "Groceries" },
+      { userId: await fixtureOwnerId(), id: "dining", name: "Dining" },
+      { userId: await fixtureOwnerId(), id: "groceries", name: "Groceries" },
     ]);
     await loadRun(amexCard.id, upload("amex-platinum"));
     await loadRun(chaseCard.id, upload("chase"));
@@ -351,9 +356,9 @@ describe.sequential("authenticated run operations", () => {
 
   it("reads ordered open rows and category paths, with exact nonzero split sums in tree order", async () => {
     await signIn(); const { amexCard } = await seedCards();
-    await database.insert(schema.folder).values([{ id: "food", name: "Food" }, { id: "archive", name: "Archive", parentFolderId: "food" }]);
+    await database.insert(schema.folder).values([{ userId: await fixtureOwnerId(), id: "food", name: "Food" }, { userId: await fixtureOwnerId(), id: "archive", name: "Archive", parentFolderId: "food" }]);
     await database.insert(schema.envelope).values([
-      { id: "root", name: "Allowance" }, { id: "negative", name: "Dining", folderId: "food" }, { id: "zero", name: "Zero", folderId: "food" }, { id: "archived", name: "Other", folderId: "archive" },
+      { userId: await fixtureOwnerId(), id: "root", name: "Allowance" }, { userId: await fixtureOwnerId(), id: "negative", name: "Dining", folderId: "food" }, { userId: await fixtureOwnerId(), id: "zero", name: "Zero", folderId: "food" }, { userId: await fixtureOwnerId(), id: "archived", name: "Other", folderId: "archive" },
     ]);
     const form = new FormData(); form.set("balance", "58.67");
     form.set("file", new File(["Date,Description,Amount\n11/01/2026,Example allowance,84.12\n11/03/2026,Example refund,-25.45\n11/02/2026,Example debit,10.00\n11/02/2026,Example credit,-10.00\n11/04/2026,Example excluded,999.00"], "synthetic.csv"));
@@ -388,18 +393,18 @@ describe.sequential("authenticated run operations", () => {
   it("carries stable folder IDs for ambiguous picker headings in Settings folder order", async () => {
     await signIn(); const { amexCard } = await seedCards();
     await database.insert(schema.folder).values([
-      { id: "food", name: "Food" }, { id: "flat-fruit", name: "Food › Fruit" }, { id: "top-level", name: "top-level" },
+      { userId: await fixtureOwnerId(), id: "food", name: "Food" }, { userId: await fixtureOwnerId(), id: "flat-fruit", name: "Food › Fruit" }, { userId: await fixtureOwnerId(), id: "top-level", name: "top-level" },
     ]);
     await database.insert(schema.folder).values([
-      { id: "nested-fruit", name: "Fruit", parentFolderId: "food" },
-      { id: "vegetables", name: "Vegetables", parentFolderId: "food" },
+      { userId: await fixtureOwnerId(), id: "nested-fruit", name: "Fruit", parentFolderId: "food" },
+      { userId: await fixtureOwnerId(), id: "vegetables", name: "Vegetables", parentFolderId: "food" },
     ]);
     await database.insert(schema.envelope).values([
-      { id: "root", name: "Allowance" },
-      { id: "flat", name: "Pears", folderId: "flat-fruit" },
-      { id: "named-root", name: "Shared", folderId: "top-level" },
-      { id: "between", name: "Carrots", folderId: "vegetables" },
-      { id: "nested", name: "Apples", folderId: "nested-fruit" },
+      { userId: await fixtureOwnerId(), id: "root", name: "Allowance" },
+      { userId: await fixtureOwnerId(), id: "flat", name: "Pears", folderId: "flat-fruit" },
+      { userId: await fixtureOwnerId(), id: "named-root", name: "Shared", folderId: "top-level" },
+      { userId: await fixtureOwnerId(), id: "between", name: "Carrots", folderId: "vegetables" },
+      { userId: await fixtureOwnerId(), id: "nested", name: "Apples", folderId: "nested-fruit" },
     ]);
     await loadRun(amexCard.id, upload("amex-platinum"));
     const snapshot = await getCategorize(amexCard.id);
@@ -415,7 +420,7 @@ describe.sequential("authenticated run operations", () => {
 
   it("marks only a Split ready current run done and rejects Categorize, Done and replaced identities", async () => {
     await signIn(); const { amexCard } = await seedCards();
-    await database.insert(schema.envelope).values({ id: "example-category", name: "Example category" });
+    await database.insert(schema.envelope).values({ userId: await fixtureOwnerId(), id: "example-category", name: "Example category" });
     await loadRun(amexCard.id, upload("amex-platinum"));
     const loaded = await getReconcile(amexCard.id);
     if (loaded?.kind !== "run") throw new Error("Expected run");
@@ -450,7 +455,7 @@ describe.sequential("authenticated run operations", () => {
 
   it.each(["category", "bulk category", "tick", "balance"])("clears completion after a successful %s call, including an unchanged value", async (operation) => {
     await signIn(); const { amexCard } = await seedCards();
-    await database.insert(schema.envelope).values({ id: "example-category", name: "Example category" });
+    await database.insert(schema.envelope).values({ userId: await fixtureOwnerId(), id: "example-category", name: "Example category" });
     await loadRun(amexCard.id, upload("amex-platinum"));
     const loaded = await getReconcile(amexCard.id);
     if (loaded?.kind !== "run") throw new Error("Expected run");
@@ -475,7 +480,7 @@ describe.sequential("authenticated run operations", () => {
 
   it.each(["anonymous", "invalid", "expired", "removed"])("denies category/split reads and mutations for a %s session without changing data", async (mode) => {
     await signIn(); const { amexCard } = await seedCards();
-    await database.insert(schema.envelope).values({ id: "example-category", name: "Example category" });
+    await database.insert(schema.envelope).values({ userId: await fixtureOwnerId(), id: "example-category", name: "Example category" });
     await loadRun(amexCard.id, upload("amex-platinum"));
     const loaded = await getReconcile(amexCard.id);
     if (loaded?.kind !== "run") throw new Error("Expected run");
@@ -500,12 +505,12 @@ describe("saved category rules on import", () => {
     await signIn();
     const { amexCard } = await seedCards();
     await database.insert(schema.envelope).values([
-      { id: "a", name: "Example A" }, { id: "b", name: "Example B" },
+      { userId: await fixtureOwnerId(), id: "a", name: "Example A" }, { userId: await fixtureOwnerId(), id: "b", name: "Example B" },
     ]);
     await database.insert(schema.payeeMapping).values([
-      { id: "1", text: " SHOP ", envelopeId: "a" },
-      { id: "2", text: "example   shop", envelopeId: "b" },
-      { id: "3", text: "food", envelopeId: "b" },
+      { userId: await fixtureOwnerId(), id: "1", text: " SHOP ", envelopeId: "a" },
+      { userId: await fixtureOwnerId(), id: "2", text: "example   shop", envelopeId: "b" },
+      { userId: await fixtureOwnerId(), id: "3", text: "food", envelopeId: "b" },
     ]);
     const form = new FormData();
     form.set("balance", "0");
@@ -527,16 +532,16 @@ describe("saved category rules on import", () => {
     await signIn();
     const { amexCard } = await seedCards();
     await database.insert(schema.envelope).values([
-      { id: "a", name: "Example A" }, { id: "b", name: "Example B" },
+      { userId: await fixtureOwnerId(), id: "a", name: "Example A" }, { userId: await fixtureOwnerId(), id: "b", name: "Example B" },
     ]);
-    await database.insert(schema.payeeMapping).values([{ id: "mapping", text: "shop", envelopeId: "a" }]);
+    await database.insert(schema.payeeMapping).values([{ userId: await fixtureOwnerId(), id: "mapping", text: "shop", envelopeId: "a" }]);
     await database.insert(schema.transactionNote).values([
-      { id: "1", text: "shop", envelopeId: "b", date: "2026-11-05", amountCents: 1000 },
-      { id: "2", text: "shop", envelopeId: "b", date: "2026-11-05", amountCents: 2000 },
-      { id: "3", text: "shop", envelopeId: "a", date: "2026-11-05", amountCents: -1000 },
-      { id: "4", text: "shop", envelopeId: "a", date: "2026-11-05", amountCents: 3000 },
-      { id: "5", text: "shop", envelopeId: "b", date: "2026-11-05", amountCents: 3000 },
-      { id: "6", text: "shop", envelopeId: "b", date: "2026-11-05", amountCents: 5000 },
+      { userId: await fixtureOwnerId(), id: "1", text: "shop", envelopeId: "b", date: "2026-11-05", amountCents: 1000 },
+      { userId: await fixtureOwnerId(), id: "2", text: "shop", envelopeId: "b", date: "2026-11-05", amountCents: 2000 },
+      { userId: await fixtureOwnerId(), id: "3", text: "shop", envelopeId: "a", date: "2026-11-05", amountCents: -1000 },
+      { userId: await fixtureOwnerId(), id: "4", text: "shop", envelopeId: "a", date: "2026-11-05", amountCents: 3000 },
+      { userId: await fixtureOwnerId(), id: "5", text: "shop", envelopeId: "b", date: "2026-11-05", amountCents: 3000 },
+      { userId: await fixtureOwnerId(), id: "6", text: "shop", envelopeId: "b", date: "2026-11-05", amountCents: 5000 },
     ]);
     const form = new FormData();
     form.set("balance", "0");
@@ -556,7 +561,7 @@ describe("saved category rules on import", () => {
 it("remembers distinct stored descriptions atomically and reapplies them on a new import", async () => {
   await signIn();
   const { amexCard } = await seedCards();
-  await database.insert(schema.envelope).values([{ id: "a", name: "Example A" }, { id: "b", name: "Example B" }]);
+  await database.insert(schema.envelope).values([{ userId: await fixtureOwnerId(), id: "a", name: "Example A" }, { userId: await fixtureOwnerId(), id: "b", name: "Example B" }]);
   const form = new FormData();
   form.set("balance", "0");
   form.set("file", new File(["Date,Description,Amount\n11/05/2026,Example Shop,10\n11/05/2026,EXAMPLE   SHOP,20\n11/05/2026,Other Shop,10\n11/05/2026,,10"], "synthetic.csv"));
@@ -585,8 +590,8 @@ it("remembers distinct stored descriptions atomically and reapplies them on a ne
     ["b", "mapping"], ["b", "mapping"], ["b", "mapping"], [null, null],
   ]);
   await database.insert(schema.payeeMapping).values([
-    { id: "ambiguous1", text: "Blue", envelopeId: "a" },
-    { id: "ambiguous2", text: "Bird", envelopeId: "b" },
+    { userId: await fixtureOwnerId(), id: "ambiguous1", text: "Blue", envelopeId: "a" },
+    { userId: await fixtureOwnerId(), id: "ambiguous2", text: "Bird", envelopeId: "b" },
   ]);
   // An existing longer match is updated rather than replaced by a full description.
   await setRowOpen(amexCard.id, reloaded[2].id, true);
@@ -606,9 +611,9 @@ it("remembers distinct stored descriptions atomically and reapplies them on a ne
 it("keeps import assignments through reconcile and computes Split without closed rows", async () => {
   await signIn();
   const { amexCard } = await seedCards();
-  await database.insert(schema.envelope).values([{ id: "groceries", name: "Example groceries" }, { id: "dining", name: "Example dining" }]);
-  await database.insert(schema.payeeMapping).values([{ id: "mapping", text: "Example shop", envelopeId: "groceries" }]);
-  await database.insert(schema.transactionNote).values([{ id: "note", text: "Example shop", amountCents: 2000, date: "2026-11-14", envelopeId: "dining" }]);
+  await database.insert(schema.envelope).values([{ userId: await fixtureOwnerId(), id: "groceries", name: "Example groceries" }, { userId: await fixtureOwnerId(), id: "dining", name: "Example dining" }]);
+  await database.insert(schema.payeeMapping).values([{ userId: await fixtureOwnerId(), id: "mapping", text: "Example shop", envelopeId: "groceries" }]);
+  await database.insert(schema.transactionNote).values([{ userId: await fixtureOwnerId(), id: "note", text: "Example shop", amountCents: 2000, date: "2026-11-14", envelopeId: "dining" }]);
   const form = new FormData();
   form.set("balance", "30");
   form.set("file", new File(["Date,Description,Amount,Card Member\n11/13/2026,Example shop,10,FAKE_MEMBER\n11/14/2026,Example shop,20,FAKE_MEMBER\n11/15/2026,Example shop,99,FAKE_MEMBER"], "synthetic.csv"));
@@ -640,7 +645,7 @@ it("keeps import assignments through reconcile and computes Split without closed
 it("rolls back manual assignments if a remembered mapping cannot be stored", async () => {
   await signIn();
   const { amexCard } = await seedCards();
-  await database.insert(schema.envelope).values({ id: "category", name: "Example category" });
+  await database.insert(schema.envelope).values({ userId: await fixtureOwnerId(), id: "category", name: "Example category" });
   const form = new FormData();
   form.set("balance", "30");
   form.set("file", new File(["Date,Description,Amount\n11/13/2026,Example pass,10\n11/14/2026,Example refused,20"], "synthetic.csv"));
@@ -666,7 +671,7 @@ it("rolls back manual assignments if a remembered mapping cannot be stored", asy
 it("keeps the ledger and its logs intact through upload, reconciliation, split and reset", async () => {
   await signIn();
   const { amexCard } = await seedCards();
-  await pool.query("insert into envelope (id, name) values ('category', 'Example category')");
+  await pool.query("insert into envelope (id, name, user_id) values ('category', 'Example category', $1)", [await fixtureOwnerId()]);
   expect(await ledger.addAccount({ name: "Example account", kind: "checking" })).toEqual({ ok: true });
   const [account] = (await ledger.getAccounts())!;
   expect(await ledger.addTransaction({
