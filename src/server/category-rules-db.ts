@@ -1,11 +1,12 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
-import { envelope, folder, payeeMapping, transactionNote } from "../db/budget-schema";
+import { envelope, payeeMapping, transactionNote } from "../db/budget-schema";
 import { budgetTree, envelopePath } from "../lib/budget-tree";
 import { normalizeMatchText } from "../lib/category-matching";
 import { parseCents } from "../lib/transformers/shared";
 import { getDatabase } from "./database";
+import { readOwnedBudgetTree } from "./budget-operations-db";
 
 type Transaction = Parameters<Parameters<ReturnType<typeof getDatabase>["transaction"]>[0]>[0];
 export type Result = { ok: true } | { error: string } | null;
@@ -13,8 +14,7 @@ export type MappingInput = { text: string; envelopeId: string };
 export type NoteInput = MappingInput & { amount: string; date: string };
 
 async function categoryOptions(tx: Transaction, userId: string) {
-  const folders = await tx.select().from(folder).where(eq(folder.userId, userId));
-  const envelopes = await tx.select().from(envelope).where(eq(envelope.userId, userId));
+  const { folders, envelopes } = await readOwnedBudgetTree(tx, userId);
   const byId = new Map(envelopes.map((item) => [item.id, item]));
   return budgetTree(folders, envelopes).filter((row) => row.kind === "envelope")
     .map((row) => ({ id: row.id, path: envelopePath(byId.get(row.id)!, folders) }));

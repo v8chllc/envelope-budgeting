@@ -1,7 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, getTableColumns, sql } from "drizzle-orm";
-import { card, envelope, folder, payeeMapping, run, runRow, transactionNote } from "../db/budget-schema";
+import { card, envelope, payeeMapping, run, runRow, transactionNote } from "../db/budget-schema";
 import { ROWS_PER_BULK_BATCH, type BulkCategorySelection } from "../lib/bulk-category-selection";
 import { budgetTree, compareNames, envelopePath, folderPath } from "../lib/budget-tree";
 import { importAssignments, longestMappings, normalizeMatchText } from "../lib/category-matching";
@@ -9,6 +9,7 @@ import { amex } from "../lib/transformers/amex";
 import { chase } from "../lib/transformers/chase";
 import { parseCents, type TransformResult } from "../lib/transformers/shared";
 import { getDatabase } from "./database";
+import { readOwnedBudgetTree } from "./budget-operations-db";
 
 export type LoadError = Exclude<TransformResult, { kind: "rows" }> | { kind: "balance_error" } | { kind: "missing_card" };
 export type LoadResult = { ok: true } | { error: LoadError } | null;
@@ -158,8 +159,7 @@ async function getCategoryRun(userId: string, cardId: string, picker = false) {
     const [latest] = await tx.select(getTableColumns(run)).from(run).innerJoin(card, eq(run.cardId, card.id)).where(and(eq(run.cardId, cardId), eq(card.userId, userId)));
     if (!latest) return { kind: "no_run", card: selectedCard } as const;
     const rows = await tx.select().from(runRow).where(and(eq(runRow.runId, latest.id), eq(runRow.open, true))).orderBy(desc(runRow.date), asc(runRow.position));
-    const folders = await tx.select().from(folder).where(eq(folder.userId, userId));
-    const envelopes = await tx.select().from(envelope).where(eq(envelope.userId, userId));
+    const { folders, envelopes } = await readOwnedBudgetTree(tx, userId);
     const byId = new Map(envelopes.map((item) => [item.id, item]));
     const categories: CategoryOption[] = budgetTree(folders, envelopes).filter((item) => item.kind === "envelope").map((item) => {
       const category = byId.get(item.id)!;

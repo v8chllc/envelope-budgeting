@@ -48,14 +48,23 @@ async function mutate(kind: keyof typeof duplicate, action: (tx: Transaction) =>
   }
 }
 
+/** Project legacy references to inaccessible parents as owner-local roots. */
+export async function readOwnedBudgetTree(tx: Transaction, userId: string) {
+  const folders = await tx.select({ id: folder.id, name: folder.name, parentFolderId: folder.parentFolderId }).from(folder).where(eq(folder.userId, userId));
+  const envelopes = await tx.select({ id: envelope.id, name: envelope.name, folderId: envelope.folderId }).from(envelope).where(eq(envelope.userId, userId));
+  const folderIds = new Set(folders.map((item) => item.id));
+  const ownedParent = (id: string | null) => id !== null && folderIds.has(id) ? id : null;
+  return {
+    folders: folders.map((item) => ({ ...item, parentFolderId: ownedParent(item.parentFolderId) })),
+    envelopes: envelopes.map((item) => ({ ...item, folderId: ownedParent(item.folderId) })),
+  };
+}
+
 export async function getBudgetTree(userId: string) {
   return getDatabase().transaction(async (tx) => {
     // One snapshot keeps envelopes and their folder ancestry consistent.
     await tx.execute(sql`set transaction isolation level repeatable read, read only`);
-    return {
-      folders: await tx.select({ id: folder.id, name: folder.name, parentFolderId: folder.parentFolderId }).from(folder).where(eq(folder.userId, userId)),
-      envelopes: await tx.select({ id: envelope.id, name: envelope.name, folderId: envelope.folderId }).from(envelope).where(eq(envelope.userId, userId)),
-    };
+    return readOwnedBudgetTree(tx, userId);
   });
 }
 export async function getCards(userId: string) {
