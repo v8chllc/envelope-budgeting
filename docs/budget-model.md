@@ -160,6 +160,50 @@ Calculations use exact integer arithmetic before converting results to the
 application's safe integer cents representation. An unrepresentable total is
 reported as an error instead of rounded silently.
 
+### Dated envelope targets
+
+Each category can have any number of target revisions, identified by category
+and effective calendar date. A target amount is a positive safe whole number
+of cents. The cadence is monthly, semi-monthly, every three months, quarterly,
+annual or goal. Each target may have a due date. A goal also stores a start
+date, which defaults to the Chicago calendar day when set. Revising a goal
+preserves its preceding goal's start date unless a new one is supplied. A
+goal's start must precede its due date if it has one.
+
+For a requested calendar date, the target in force is the latest revision
+effective on or before the date. Setting a target on an existing effective date
+replaces that revision. Removing a revision exposes the preceding one, if any.
+Targets belong to their category's owner and category deletion removes and
+logs its targets after the normal use checks. Target mutations and their
+change-log entries commit together under the budget write lock.
+
+Due dates and cycle starts are America/Chicago calendar dates. A recurring
+due date rolls forward once it passes, anchored to its original day. Monthly,
+three-month, quarterly and annual occurrences use the last day of shorter
+months. Semi-monthly uses the anchor day and its partner 15 days away
+(add 15 if the anchor day is 15 or earlier, otherwise subtract 15), clamped
+to month end. The cycle starts at the preceding occurrence in that sequence.
+A goal's due date stays fixed and its cycle begins on its stored start date.
+
+Expected progress is the target amount multiplied by elapsed calendar days
+in the cycle divided by total cycle days, rounded to the nearest cent and
+clamped between zero and the target. The balance is on track when it meets
+or exceeds expected progress and otherwise behind by the difference. Targets
+without due dates have no expected amount or progress status. Expected
+progress is calculated on read and is never stored.
+
+### Budget screen
+
+Budget at `/` is the authenticated home page. It shows overall Available first,
+then one card per tag with accounts less envelopes and shared/untagged category
+notes. Negative Available includes its explanation. The category tree displays
+full envelope balances, dated targets, progress bars and the green or amber
+expected-progress tick when there is a due date. Folders total the visible
+descendant envelopes. A tag filter retains matching categories at full balance
+and the folders that contain them. Categories without targets show their balance
+alone. An empty budget links to Settings to add categories. Cards is at
+`/cards`, with the existing card workflow unchanged.
+
 ### Ownership and operations
 
 New top-level accounts, tags, ledger transactions, batches and log entries
@@ -177,7 +221,7 @@ are treated as missing and no write is made. Category and card references, tag l
 
 The demo seed truncates budget and ledger tables together, including the
 change log and stored import previews, then loads synthetic card runs, accounts, tags, card defaults,
-transactions and an import batch. It preserves authentication and accepts
+transactions, dated targets and an import batch. It preserves authentication and accepts
 only the loopback demo development and test databases.
 
 ## MCP tools and safeguards
@@ -192,6 +236,14 @@ card references are treated as not found on writes.
 Ledger mutations and their change-log records commit together under the
 budget write lock. The audit actor is `mcp` with the key's ID, never the
 credential or its hash. Unexpected database errors return fixed messages.
+
+### Envelope targets
+
+| Tool | Inputs and result |
+| --- | --- |
+| `set_category_target` | `envelopeId`, `effectiveDate` (YYYY-MM-DD), `amountCents`, `cadence` (`monthly`, `semi-monthly`, `every-three-months`, `quarterly`, `annual`, `goal`), optional nullable `dueDate` and `startDate` (goals only). Creates or replaces the named dated revision. Returns `{ok: true}` or a refusal reason. |
+| `remove_category_target` | `envelopeId`, `effectiveDate`. Removes exactly that revision. Returns `{ok: true}` or a refusal reason. |
+| `get_category_targets` | Optional `envelopeId` and `asOf` (YYYY-MM-DD, defaults to Chicago today). Returns `asOf` and owner-scoped `categories`, each with its `envelopeId`, dated `history`, and the effective `target` or null. The target includes its calculated `progress` with resolved `dueDate`, `cycleStart` and `expectedCents`, all null without a due date. |
 
 ### Import and reconciliation
 

@@ -3,7 +3,7 @@
 A personal envelope-budgeting web app.
 
 The app provides magic-link sign-in, MCP key onboarding, MCP read and write access,
-a server session gate, Settings for a folder/category tree and cards, issuer-export Upload, a Cards home showing each
+a server session gate, Budget showing envelope balances against dated targets, Settings for a folder/category tree and cards, issuer-export Upload, a Cards screen showing each
 card's latest run, Reconcile with saved ticks and an editable balance, Categorize
 with saved category choices and optional remembered payee mappings, and a Split
 to enter manually in Goodbudget. Imports fill categories from saved notes and
@@ -68,7 +68,7 @@ database, exercises the actual auth handler and exported server page/action
 paths, and clears authentication tables in that disposable database. It fails
 when `TEST_DATABASE_URL` is missing or not the loopback test database. Tests
 never contact Resend, Neon or Vercel. Browser end-to-end journeys exercise the
-seeded Cards home, Upload through Split, and Reset using Chromium and Mailpit.
+seeded Budget screens, Cards, Upload through Split, and Reset using Chromium and Mailpit.
 
 Commit generated migrations with schema changes. Regeneration must leave
 `drizzle/` unchanged. A build works without any of the seven production settings
@@ -104,7 +104,7 @@ mise exec -- pnpm seed:demo --without-key
 This option removes the demo owner's current key, if present. Other users'
 keys and all sign-in sessions are preserved.
 
-The seeded Cards home contains:
+The seeded Cards screen at `/cards` contains:
 
 - Demo Upload — Upload, with no run.
 - Demo Reconcile — Reconcile, with an unreconciled balance.
@@ -153,7 +153,7 @@ in a shared configuration, repository, terminal logs or screenshots.
 In Claude Code, open `/mcp` to check the connection, then ask it to list your
 accounts or summarize transactions. The server includes these read-only tools:
 
-- `get_accounts`, `get_categories`, `get_tags`, `get_balances`, `get_batches`
+- `get_accounts`, `get_categories`, `get_tags`, `get_balances`, `get_batches`, `get_category_targets`
 - `get_transactions` with optional `accountId`, inclusive calendar dates
   `from` and `to`, `categoryId` (any transaction line), and `tagId` filters.
 
@@ -170,6 +170,47 @@ add the connection using the new configuration.
 To inspect the onboarding and replacement screens, run the local demo seed
 with `--without-key`, sign in through Mailpit, create and save the key, and
 replace it in Settings › Claude.
+
+## Inspect Budget
+
+Run the local demo seed, sign in through local Mailpit, and open Budget at `/`.
+Compare with Figma frames 10–10c (the fill button is outside this feature).
+
+1. The overall and tag Available cards show their calculations. Groceries is
+   shared between biz and personal, Supplies belongs to biz, and Travel is
+   untagged. Groceries shows on track, Dining behind, Supplies no due date and
+   Travel no target.
+2. Select **biz** in the Tag filter. Groceries remains at its full balance;
+   Food totals only its visible Groceries descendant. Select All tags.
+3. Open Transactions, edit **Starting balance** and set both Amount and
+   Line 1 amount to `-1000.00`. Save and return to Budget. The overall and
+   personal Available cards are negative and display their explanations.
+   Restore both amounts to `1500.00` on Transactions and Save.
+4. To inspect the empty state while preserving account balances and the
+   synthetic signed-in user, run the following only against the disposable
+   local Compose development database:
+
+   ```sh
+   docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U envelope_budgeting -d envelope_budgeting_dev <<'SQL'
+   BEGIN;
+   UPDATE transaction_line SET envelope_id = NULL;
+   UPDATE run_row SET envelope_id = NULL, category_source = NULL;
+   DELETE FROM category_tag;
+   DELETE FROM envelope_target;
+   DELETE FROM payee_mapping;
+   DELETE FROM transaction_note;
+   DELETE FROM envelope;
+   DELETE FROM folder;
+   COMMIT;
+   SQL
+   ```
+
+   Reload Budget. Available cards still show account balances, and the empty
+   state links to Settings and describes setting targets through Claude.
+   Run the demo seed again to restore all fixtures.
+
+The Budget browser journey reaches these states on the disposable test
+database. Visual acceptance is a sponsor judgement before merge.
 
 ## Inspect Transactions
 
@@ -250,7 +291,7 @@ Run `pnpm dev` through mise and open `/sign-in` in a signed-out browser:
 2. **Link sent:** enter a valid synthetic address and submit. An accepted
    request displays the link-sent message whether or not that address is in
    the allowlist. For an allowed address, open its message in Mailpit and use
-   the link to reach the Cards home; sign out to return.
+   the link to reach Budget; sign out to return.
 3. **Send failed:** from the same browser, submit six times within 60 seconds.
    The sixth request receives HTTP 429 and displays the send-failed message.
    The field and submit button remain visible. Wait for the limit window to
@@ -266,7 +307,7 @@ Run the committed migrations against the local development database, then start
 `mise exec -- pnpm dev`. Never use production data for inspection.
 
 1. Open `/sign-in`, request a link for the configured synthetic allowlisted
-   address, and follow its message in the local Mailpit inbox. The Cards home
+   address, and follow its message in the local Mailpit inbox. Budget
    has the shared top bar, including Sign out.
 2. Choose **Settings**. `/settings` also redirects to `/settings/categories`.
    With no budgeting rows, the Categories empty state appears. Choose **Top
@@ -292,7 +333,7 @@ Run the committed migrations against the local development database, then start
 6. Compare `/settings/categories` and `/settings/cards` with Figma frames
    **6 Settings: Categories** and **7 Settings: Cards**. Check the heading,
    tabs, exact copy, tree/table spacing and shared top bar. The Cards link in
-   the top bar goes to the Cards home at `/`.
+   the top bar goes to Cards at `/cards`.
 7. Sign out. `/settings`, `/settings/categories` and `/settings/cards` redirect
    to `/sign-in`, which has no top bar.
 

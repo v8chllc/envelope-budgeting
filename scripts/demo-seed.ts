@@ -5,6 +5,7 @@ import { addCard, addEnvelope, addFolder, getBudgetTree, getCards } from "../src
 import { addNote } from "../src/server/category-rules-db";
 import { getReconcile, loadRun, markRunDone, setRowEnvelope, setRowOpen } from "../src/server/run-operations-db";
 import { addAccount, addTag, addTransaction, getAccounts, getTags, saveBatch, setCardDefaults, setCategoryTag } from "../src/server/ledger-operations-db";
+import { setCategoryTarget } from "../src/server/target-operations-db";
 import { writeLedger } from "../src/server/ledger-write";
 import { createMcpKey, removeMcpKey, replaceMcpKey } from "../src/server/mcp-keys-db";
 import { getServerConfig } from "../src/server/env";
@@ -45,6 +46,8 @@ export async function seedDemo({ withoutKey = false }: { withoutKey?: boolean } 
   const { envelopes } = await getBudgetTree(userId);
   const groceries = envelopes.find((category) => category.name === "Groceries")!.id;
   const dining = envelopes.find((category) => category.name === "Dining")!.id;
+  const supplies = envelopes.find((category) => category.name === "Supplies")!.id;
+  const travel = envelopes.find((category) => category.name === "Travel")!.id;
 
   for (const name of ["Demo Upload", "Demo Reconcile", "Demo Categorize", "Demo Done"]) {
     requireSuccess(await addCard(userId, { name, format: "amex" }));
@@ -67,7 +70,7 @@ export async function seedDemo({ withoutKey = false }: { withoutKey?: boolean } 
   }
   requireSuccess(await addNote(userId, { text: "Example Market", amount: "25.00", date: "2026-11-01", envelopeId: groceries }));
   requireSuccess(await addNote(userId, { text: "Example Cafe", amount: "15.00", date: "2026-11-02", envelopeId: dining }));
-  await seedLedger(userId, cards, groceries, dining);
+  await seedLedger(userId, cards, groceries, dining, supplies, travel);
   if (withoutKey) await removeMcpKey(userId);
   else {
     // Reseeding generates a fresh random credential for this synthetic owner.
@@ -77,7 +80,7 @@ export async function seedDemo({ withoutKey = false }: { withoutKey?: boolean } 
   }
 }
 
-async function seedLedger(userId: string, cards: Awaited<ReturnType<typeof getCards>>, groceries: string, dining: string) {
+async function seedLedger(userId: string, cards: Awaited<ReturnType<typeof getCards>>, groceries: string, dining: string, supplies: string, travel: string) {
   const actor = { kind: "system", id: "demo-seed" } as const;
   for (const name of ["personal", "biz"]) requireSuccess(await addTag(userId, { name }, actor));
   const tags = await getTags(userId);
@@ -94,10 +97,20 @@ async function seedLedger(userId: string, cards: Awaited<ReturnType<typeof getCa
     requireSuccess(await setCardDefaults(userId, card.id, { accountId: everyday, tagId: personal }, actor));
   }
   for (const category of [groceries, dining]) requireSuccess(await setCategoryTag(userId, category, personal, true, actor));
+  for (const category of [groceries, supplies]) requireSuccess(await setCategoryTag(userId, category, business, true, actor));
+  // Fixed effective dates and balances keep the four target states reproducible
+  // regardless of which calendar day the demo is reseeded.
+  for (const target of [
+    { envelopeId: groceries, cadence: "monthly", amountCents: 20000, dueDate: "2026-12-31" },
+    { envelopeId: dining, cadence: "goal", amountCents: 20000, startDate: "2020-01-01", dueDate: "2020-12-31" },
+    { envelopeId: supplies, cadence: "quarterly", amountCents: 25000, dueDate: null },
+  ] as const) {
+    requireSuccess(await setCategoryTarget(userId, actor, { ...target, effectiveDate: "2020-01-01" }));
+  }
 
   requireSuccess(await addTransaction(userId, {
-    accountId: cash, kind: "adjustment", date: "2026-12-01", payee: "Starting balance", amountCents: 20000,
-    source: "manual", cleared: true, lines: [{ envelopeId: null, amountCents: 20000 }],
+    accountId: cash, kind: "adjustment", date: "2026-12-01", payee: "Starting balance", amountCents: 150000,
+    source: "manual", cleared: true, lines: [{ envelopeId: null, amountCents: 150000 }],
   }, actor));
   requireSuccess(await addTransaction(userId, {
     accountId: everyday, otherAccountId: businessChecking, kind: "transfer", date: "2026-12-16",
@@ -114,7 +127,12 @@ async function seedLedger(userId: string, cards: Awaited<ReturnType<typeof getCa
   requireSuccess(await saveBatch(userId, [
     {
       accountId: businessChecking, kind: "income", date: "2026-12-20", payee: "Example Consulting", amountCents: 120000,
-      source: "mcp", sourceId: "demo-income", cleared: true, lines: [{ envelopeId: null, amountCents: 120000 }],
+      source: "mcp", sourceId: "demo-income", cleared: true,
+      lines: [
+        { envelopeId: groceries, amountCents: 40000 }, { envelopeId: dining, amountCents: 50000 },
+        { envelopeId: supplies, amountCents: 15000 },
+        { envelopeId: travel, amountCents: 10000 }, { envelopeId: null, amountCents: 5000 },
+      ],
     },
     {
       accountId: everyday, kind: "expense", date: "2026-12-18", payee: "Example Corner Market", amountCents: -6240,
