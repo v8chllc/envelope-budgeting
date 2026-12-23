@@ -141,7 +141,7 @@ export async function setAccountTag(userId: string, id: string, tagId: string | 
 export async function setCategoryTag(userId: string, envelopeId: string, tagId: string, assigned: boolean, actor = userActor(userId)): Promise<Result> {
   return settingsWrite(async (tx) => {
     if (typeof envelopeId !== "string" || typeof assigned !== "boolean" || !await findTag(tx, userId, tagId)) return null;
-    const [category] = await tx.select({ id: envelope.id }).from(envelope).where(eq(envelope.id, envelopeId));
+    const [category] = await tx.select({ id: envelope.id }).from(envelope).where(and(eq(envelope.id, envelopeId), actor.kind === "mcp" ? eq(envelope.userId, userId) : undefined));
     if (!category) return null;
     const link = { envelopeId, tagId };
     const predicate = and(eq(categoryTag.envelopeId, envelopeId), eq(categoryTag.tagId, tagId));
@@ -160,7 +160,7 @@ export async function setCategoryTag(userId: string, envelopeId: string, tagId: 
 export async function setCardDefaults(userId: string, id: string, input: CardDefaults, actor = userActor(userId)): Promise<Result> {
   return settingsWrite(async (tx) => {
     if (!input || typeof id !== "string") return null;
-    const [before] = await tx.select().from(card).where(eq(card.id, id));
+    const [before] = await tx.select().from(card).where(and(eq(card.id, id), actor.kind === "mcp" ? eq(card.userId, userId) : undefined));
     if (!before) return null;
     for (const accountId of [before.defaultAccountId, input.accountId]) {
       if (accountId !== null && !await findAccount(tx, userId, accountId)) return null;
@@ -178,6 +178,12 @@ export async function deleteTag(userId: string, id: string, actor = userActor(us
   return settingsWrite(async (tx) => {
     const before = await findTag(tx, userId, id);
     if (!before) return null;
+    if (actor.kind === "mcp") {
+      const links = await tx.select({ owner: envelope.userId }).from(categoryTag)
+        .innerJoin(envelope, eq(categoryTag.envelopeId, envelope.id)).where(eq(categoryTag.tagId, id));
+      const cards = await tx.select({ owner: card.userId }).from(card).where(eq(card.defaultTagId, id));
+      if ([...links, ...cards].some(({ owner }) => owner !== userId)) return null;
+    }
     const links = await tx.delete(categoryTag).where(eq(categoryTag.tagId, id)).returning();
     for (const link of links) {
       await appendChange(tx, userId, actor, { entity: "category_tag", entityId: JSON.stringify([link.envelopeId, id]), before: link, after: null });
@@ -372,7 +378,7 @@ async function transactionWrite<T>(action: (tx: LedgerWriteTransaction) => Promi
 
 export async function addTransaction(userId: string, input: TransactionInput, actor = userActor(userId)): Promise<TransactionCreateResult> {
   return transactionWrite(async (tx) => {
-    const prepared = await prepareTransaction(tx, userId, input);
+    const prepared = await prepareTransaction(tx, userId, input, undefined, actor.kind === "mcp");
     if (!prepared || "error" in prepared) return prepared;
     const id = await createTransaction(tx, userId, actor, prepared.value, null);
     return { ok: true as const, id };
@@ -386,28 +392,44 @@ export function protectedChange(before: TransactionSnapshot, after: Prepared) {
       line.envelopeId !== after.lines[position].envelopeId || line.amountCents !== after.lines[position].amountCents);
 }
 
+async function applyTransactionEdit(tx: LedgerWriteTransaction, userId: string, actor: LedgerActor, before: TransactionSnapshot, prepared: Prepared): Promise<Result> {
+  const { lines, ...values } = prepared;
+  const id = before.id;
+  const blockUndo = before.batchId && protectedChange(before, prepared);
+  const [after] = await tx.update(ledgerTransaction).set(values).where(eq(ledgerTransaction.id, id)).returning();
+  await tx.delete(transactionLine).where(eq(transactionLine.transactionId, id));
+  const storedLines = await saveLines(tx, id, lines);
+  await appendChange(tx, userId, actor, { entity: "transaction", entityId: id, batchId: before.batchId, before, after: { ...after, lines: storedLines } });
+  if (blockUndo && before.batchId) {
+    const batch = await findBatch(tx, userId, before.batchId);
+    if (!batch) throw new Error("Missing transaction batch.");
+    if (!batch.undoBlocked) {
+      const [updated] = await tx.update(importBatch).set({ undoBlocked: true }).where(eq(importBatch.id, batch.id)).returning();
+      await appendChange(tx, userId, actor, { entity: "batch", entityId: batch.id, batchId: batch.id, before: batch, after: updated });
+    }
+  }
+  return { ok: true };
+}
+
 export async function editTransaction(userId: string, id: string, input: TransactionEdit, actor = userActor(userId)): Promise<Result> {
   return transactionWrite(async (tx) => {
     const row = await findTransaction(tx, userId, id);
     if (!row) return null;
     const before = await withLines(tx, row);
-    const prepared = await prepareTransaction(tx, userId, input, row);
+    const prepared = await prepareTransaction(tx, userId, input, row, actor.kind === "mcp");
     if (!prepared || "error" in prepared) return prepared;
-    const { lines, ...values } = prepared.value;
-    const blockUndo = row.batchId && protectedChange(before, prepared.value);
-    const [after] = await tx.update(ledgerTransaction).set(values).where(eq(ledgerTransaction.id, id)).returning();
-    await tx.delete(transactionLine).where(eq(transactionLine.transactionId, id));
-    const storedLines = await saveLines(tx, id, lines);
-    await appendChange(tx, userId, actor, { entity: "transaction", entityId: id, batchId: row.batchId, before, after: { ...after, lines: storedLines } });
-    if (blockUndo && row.batchId) {
-      const batch = await findBatch(tx, userId, row.batchId);
-      if (!batch) throw new Error("Missing transaction batch.");
-      if (!batch.undoBlocked) {
-        const [updated] = await tx.update(importBatch).set({ undoBlocked: true }).where(eq(importBatch.id, batch.id)).returning();
-        await appendChange(tx, userId, actor, { entity: "batch", entityId: batch.id, batchId: batch.id, before: batch, after: updated });
-      }
-    }
-    return { ok: true as const };
+    return applyTransactionEdit(tx, userId, actor, before, prepared.value);
+  });
+}
+
+export async function setTransactionCleared(userId: string, id: string, cleared: boolean, actor = userActor(userId)): Promise<Result> {
+  return transactionWrite(async (tx) => {
+    const row = await findTransaction(tx, userId, id);
+    if (!row) return null;
+    const before = await withLines(tx, row);
+    const prepared = await prepareTransaction(tx, userId, { ...before, cleared }, row);
+    if (!prepared || "error" in prepared) return prepared;
+    return applyTransactionEdit(tx, userId, actor, before, prepared.value);
   });
 }
 
@@ -431,7 +453,7 @@ export async function saveBatch(userId: string, inputs: TransactionInput[], acto
     if (!Array.isArray(inputs) || !inputs.length) return { error: "Enter at least one transaction." };
     const prepared: Prepared[] = [];
     for (const input of inputs) {
-      const result = await prepareTransaction(tx, userId, input);
+      const result = await prepareTransaction(tx, userId, input, undefined, actor.kind === "mcp");
       if (!result || "error" in result) return result;
       prepared.push(result.value);
     }

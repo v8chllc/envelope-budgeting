@@ -1,0 +1,136 @@
+import "server-only";
+
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
+import * as ledger from "./ledger-operations-db";
+import type { LedgerActor } from "./ledger-write";
+
+const id = z.string();
+const identified = z.strictObject({ id });
+const account = z.strictObject({
+  name: z.string(),
+  kind: z.enum(["checking", "savings", "cash"]),
+  tagId: id.nullable().optional(),
+});
+const tag = z.strictObject({ name: z.string() });
+const transaction = z.strictObject({
+  accountId: id,
+  otherAccountId: id.nullable().optional(),
+  kind: z.enum(["expense", "income", "transfer", "adjustment"]),
+  date: z.string(),
+  payee: z.string(),
+  amountCents: z.number(),
+  cleared: z.boolean().optional(),
+  notes: z.string().optional(),
+  tagId: id.nullable().optional(),
+  lines: z.array(z.strictObject({ envelopeId: id.nullable(), amountCents: z.number() })),
+  source: z.string().optional(),
+  sourceId: z.string().nullable().optional(),
+});
+
+const annotations = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };
+
+function refusal(message: string): CallToolResult {
+  return { isError: true, content: [{ type: "text", text: message }] };
+}
+
+async function toolResult(action: () => Promise<object | null>): Promise<CallToolResult> {
+  try {
+    const result = await action();
+    if (!result) return refusal("Record not found.");
+    if ("error" in result && typeof result.error === "string") return refusal(result.error);
+    return { content: [{ type: "text", text: JSON.stringify(result) }] };
+  } catch {
+    // Never disclose unexpected exceptions or their database parameters.
+    return refusal("Unable to process budget operation.");
+  }
+}
+
+export function registerWriteTools(server: McpServer, userId: string, keyId: string) {
+  const actor: LedgerActor = { kind: "mcp", id: keyId };
+  server.registerTool("preview_import", {
+    description: "Preview ordered bank-export transaction inputs. Returns a preview ID and a disposition and reason per row; no ledger entries are written.",
+    inputSchema: z.strictObject({
+      rows: z.array(z.unknown()).describe(
+        "Transaction inputs in export order. Each row supplies accountId, kind, date (YYYY-MM-DD), payee, amountCents, source, and lines (envelopeId and amountCents). Optional: otherAccountId, sourceId, cleared, notes, tagId. Malformed rows receive individual refusals.",
+      ),
+    }),
+    annotations: { ...annotations, destructiveHint: false },
+  }, ({ rows }) => toolResult(() => ledger.previewImport(userId, rows)));
+  server.registerTool("save_import", {
+    description: "Save the added rows of a preview as one batch, if the owner ledger has not changed. Repeated saves add nothing.",
+    inputSchema: z.strictObject({ previewId: id }),
+    annotations: { ...annotations, idempotentHint: true },
+  }, ({ previewId }) => toolResult(() => ledger.saveImportPreview(userId, previewId, actor)));
+  server.registerTool("undo_batch", {
+    description: "Undo an import batch subject to the ledger's undo safeguards.",
+    inputSchema: z.strictObject({ batchId: id }), annotations,
+  }, ({ batchId }) => toolResult(() => ledger.undoBatch(userId, batchId, actor)));
+  server.registerTool("check_balance", {
+    description: "Compare the account's cleared balance with the bank balance in whole cents. Difference is cleared balance minus bank balance.",
+    inputSchema: z.strictObject({ accountId: id, bankBalanceCents: z.number() }),
+    annotations: { ...annotations, readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+  }, ({ accountId, bankBalanceCents }) => toolResult(async () => {
+    if (!Number.isSafeInteger(bankBalanceCents)) return { error: "Enter a bank balance in whole cents." };
+    const account = (await ledger.getBalances(userId)).accounts.find((row) => row.accountId === accountId);
+    if (!account) return null;
+    const difference = Number(BigInt(account.clearedBalanceCents) - BigInt(bankBalanceCents));
+    if (!Number.isSafeInteger(difference)) return { error: "Calculated difference exceeds the supported whole-cent range." };
+    return { accountId, clearedBalanceCents: account.clearedBalanceCents, bankBalanceCents, differenceCents: difference };
+  }));
+  server.registerTool("set_transaction_cleared", {
+    description: "Set or unset the cleared status on one transaction without changing its other fields.",
+    inputSchema: identified.extend({ cleared: z.boolean() }), annotations,
+  }, ({ id, cleared }) => toolResult(() => ledger.setTransactionCleared(userId, id, cleared, actor)));
+  server.registerTool("add_transaction", {
+    description: "Add an expense, income, transfer, or adjustment in whole cents.",
+    inputSchema: transaction.extend({ source: z.string() }), annotations,
+  }, (input) => toolResult(() => ledger.addTransaction(userId, input, actor)));
+  server.registerTool("edit_transaction", {
+    description: "Edit one transaction. Supply its transaction fields; the source identity cannot be changed.",
+    inputSchema: transaction.extend({ id }), annotations,
+  }, ({ id, ...input }) => toolResult(() => ledger.editTransaction(userId, id, input, actor)));
+  server.registerTool("delete_transaction", {
+    description: "Delete one transaction.",
+    inputSchema: identified, annotations,
+  }, ({ id }) => toolResult(() => ledger.deleteTransaction(userId, id, actor)));
+
+  server.registerTool("add_account", {
+    description: "Create a checking, savings, or cash account.",
+    inputSchema: account, annotations,
+  }, (input) => toolResult(() => ledger.addAccount(userId, input, actor)));
+  server.registerTool("edit_account", {
+    description: "Edit an account's settings.",
+    inputSchema: account.extend({ id }), annotations,
+  }, ({ id, ...input }) => toolResult(() => ledger.editAccount(userId, id, input, actor)));
+  server.registerTool("delete_account", {
+    description: "Delete an unused account.",
+    inputSchema: identified, annotations,
+  }, ({ id }) => toolResult(() => ledger.deleteAccount(userId, id, actor)));
+
+  server.registerTool("add_tag", {
+    description: "Create a tag.",
+    inputSchema: tag, annotations,
+  }, (input) => toolResult(() => ledger.addTag(userId, input, actor)));
+  server.registerTool("edit_tag", {
+    description: "Rename a tag.",
+    inputSchema: tag.extend({ id }), annotations,
+  }, ({ id, ...input }) => toolResult(() => ledger.editTag(userId, id, input, actor)));
+  server.registerTool("delete_tag", {
+    description: "Delete a tag and remove its ledger assignments.",
+    inputSchema: identified, annotations,
+  }, ({ id }) => toolResult(() => ledger.deleteTag(userId, id, actor)));
+  server.registerTool("set_account_tag", {
+    description: "Assign or clear an account's tag.",
+    inputSchema: identified.extend({ tagId: id.nullable() }), annotations,
+  }, ({ id, tagId }) => toolResult(() => ledger.setAccountTag(userId, id, tagId, actor)));
+  server.registerTool("set_category_tag", {
+    description: "Assign or remove a tag on a category.",
+    inputSchema: z.strictObject({ envelopeId: id, tagId: id, assigned: z.boolean() }), annotations,
+  }, ({ envelopeId, tagId, assigned }) => toolResult(() => ledger.setCategoryTag(userId, envelopeId, tagId, assigned, actor)));
+  server.registerTool("set_card_defaults", {
+    description: "Set or clear a card's default paying account and tag.",
+    inputSchema: identified.extend({ accountId: id.nullable(), tagId: id.nullable() }), annotations,
+  }, ({ id, ...input }) => toolResult(() => ledger.setCardDefaults(userId, id, input, actor)));
+}

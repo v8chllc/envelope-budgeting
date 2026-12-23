@@ -2,6 +2,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { getServerConfig } from "@/server/env";
 import { authenticateMcpKey } from "@/server/mcp-keys-db";
 import { createReadMcpServer } from "@/server/mcp-read-tools";
+import { registerWriteTools } from "@/server/mcp-write-tools";
 
 export const runtime = "nodejs";
 
@@ -24,10 +25,11 @@ async function handleMcp(request: Request) {
     const identity = await authenticateMcpKey(key);
     if (!identity) return errorResponse(401, "Authentication required.", { "WWW-Authenticate": "Bearer" });
 
-    // No persistent sessions or standalone event stream are needed for read tools.
+    // No persistent sessions or standalone event stream are needed for tools.
     if (request.method !== "POST") return errorResponse(405, "Method not allowed.", { Allow: "POST" });
 
     const server = createReadMcpServer(identity.userId);
+    registerWriteTools(server, identity.userId, identity.keyId);
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
