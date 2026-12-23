@@ -31,9 +31,10 @@ Paths and depth are derived from parent references, not stored separately.
 A card stores its unique name and issuer format. The format is `amex` or
 `chase`, shown as American Express or Chase. It stores no mapping, date column
 or sign rule. A card may store a default paying account and default tag,
-both nullable. These defaults are available to the future Record payment
-operation, which will pass them explicitly when saving a transaction. Cards
-are listed alphabetically, case-insensitively.
+both nullable. Record payment opens with these defaults and passes its selected
+account and tag explicitly when saving a transaction. Changes in the payment
+panel apply to that payment only. Cards are listed alphabetically,
+case-insensitively.
 
 ## Storage and operations
 
@@ -49,11 +50,14 @@ Settings mutations validate ancestry within a transaction and serialize
 hierarchy changes to prevent concurrent moves from creating a cycle.
 
 Each card has at most one `run`, enforced by a unique card reference. A run
-holds `uploaded_at`, `balance_cents` and optional `done_at`. A new upload replaces
-the previous run and all its rows in one transaction; no history is retained.
-Deleting a card cascades to its run and rows. Deleting a category referenced by
-any ledger transaction line, run row, mapping or note is refused without
-changing data. The error names an actual blocking use. Deleting an unused
+holds `uploaded_at`, `balance_cents`, optional `done_at` and a nullable, unique
+`recorded_payment_id` referencing the ledger transaction. Deleting the payment
+sets the link to null, allowing the same run to record again. A new upload
+replaces the previous run and all its rows in one transaction; no run history
+is retained. Reset and card deletion also remove the run and its link, while
+the recorded payment and its lines remain in the ledger. Deleting a category
+referenced by any ledger transaction line, run row, mapping or note is refused
+without changing data. The error names an actual blocking use. Deleting an unused
 category removes and logs its tag links.
 
 A `run_row` holds its file-order position, calendar date, trimmed description,
@@ -110,7 +114,8 @@ tags determine the tag breakdown of Available.
 The combination of account, source and nonempty source ID is unique. Null and
 empty source IDs are exempt. Source and source ID are immutable after saving.
 The ledger is independent of uploaded card run rows. A reset, upload or
-reconciliation does not create ledger transactions.
+reconciliation does not create ledger transactions. Record payment on Split
+creates one ledger transaction from the current split and links it to the run.
 
 ### Change log and batch undo
 
@@ -220,9 +225,11 @@ log reads are scoped to that owner. References to another user's new records
 are treated as missing and no write is made. Category and card references, tag links and category balances are restricted to the caller's owner.
 
 The demo seed truncates budget and ledger tables together, including the
-change log and stored import previews, then loads synthetic card runs, accounts, tags, card defaults,
-transactions, dated targets and an import batch. It preserves authentication and accepts
-only the loopback demo development and test databases.
+change log and stored import previews, then loads synthetic card runs,
+accounts, tags, card defaults, transactions, dated targets and an import batch.
+Demo Split is ready to record a payment, with a default checking account and
+tag. The seed preserves authentication and accepts only the loopback demo
+development and test databases.
 
 ## MCP tools and safeguards
 
@@ -378,6 +385,29 @@ at each level and case-insensitive alphabetical order. Total is the sum of the
 listed amounts. Copy all writes one line per listed category to the clipboard:
 category path, a tab, then a plain signed decimal such as `84.12` or `-25.45`,
 joined by newlines, with no total line. Entry in Goodbudget stays manual.
+
+Record payment opens a panel with the card's default paying account, default
+tag and today's date in America/Chicago. Checking and savings accounts are
+eligible; a cash account is not a valid default. The user may select a different
+account, date or tag without changing card settings. Recording requires an
+owned account, an owned tag or no tag, a positive split total, the card's
+current run at Split ready or Done, and no existing payment link. Refusals and
+failed saves leave the form values available for retry.
+
+The payment is an uncleared expense with source `card_payment` and payee
+`<card name> payment`. Its signed amount is the negated split total and each
+line is the negated nonzero category sum; a refund category therefore has a
+positive ledger line. The transaction, its lines, its creation change-log entry
+and the run's `recorded_payment_id` commit together under the budget writer lock.
+The run and ledger retain separate lifecycles. Recording does not change
+`done_at`; changing the split later does not change the saved payment.
+
+The linked payment's current amount, account, date, line count and tag replace
+the form, along with the original creation time from the change log and a link
+to Transactions. Edit or delete the payment in Transactions. Edits appear on
+Split when it reloads; deletion clears the run link automatically. Upload
+replacement and Reset preserve the payment and allow the next run to record a
+new one.
 
 Mark entered in Goodbudget sets `done_at` only when the rendered run is still
 the card's current run and is Split ready, then returns to Cards. Done retains

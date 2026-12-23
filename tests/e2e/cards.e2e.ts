@@ -19,6 +19,12 @@ test.describe.serial("seeded Cards journeys", () => {
       await expect(row.getByRole("button", { name: "Reset" })).toBeVisible();
     }
 
+    const split = card(page, "Demo Split");
+    await expect(split.getByRole("cell", { name: "Split ready", exact: true })).toBeVisible();
+    await expect(split.getByRole("link", { name: "View split" })).toBeVisible();
+    await expect(split.getByRole("link", { name: "Upload export" })).toBeVisible();
+    await expect(split.getByRole("button", { name: "Reset" })).toBeVisible();
+
     const done = card(page, "Demo Done");
     await expect(done.getByRole("cell", { name: "Done", exact: true })).toBeVisible();
     await expect(done.getByRole("link", { name: "View split" })).toBeVisible();
@@ -46,6 +52,45 @@ test.describe.serial("seeded Cards journeys", () => {
     await expect(page.getByRole("row").filter({ hasText: "Food › Groceries" })).toContainText("$12.50");
     await page.getByRole("button", { name: "Mark entered in Goodbudget" }).click();
     await expect(card(page, "Demo Upload").getByRole("cell", { name: "Done", exact: true })).toBeVisible();
+  });
+
+  test("records a seeded Split payment and sees it in Transactions", async ({ page }) => {
+    await page.goto("/");
+    await card(page, "Demo Split").getByRole("link", { name: "View split" }).click();
+    await expect(page.getByRole("heading", { name: "Demo Split: split" })).toBeVisible();
+    const splitUrl = page.url();
+    await page.getByRole("button", { name: "Record payment", exact: true }).click();
+    const form = page.getByRole("region", { name: "Record payment", exact: true });
+    await expect(form).toBeVisible();
+    await expect(form.getByRole("combobox", { name: /^Paying account/ }).locator("option:checked")).toHaveText("Everyday Checking");
+    await expect(form.getByRole("combobox", { name: /^Tag/ }).locator("option:checked")).toHaveText("personal");
+    const today = new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: "America/Chicago" }).format(new Date());
+    await expect(form.getByLabel("Date", { exact: true })).toHaveValue(today);
+    await form.getByRole("button", { name: "Record $40.00" }).click();
+    const recorded = page.getByRole("region", { name: "Payment recorded", exact: true });
+    await expect(recorded).toContainText("$40.00 from Everyday Checking");
+    await expect(recorded).toContainText("2 split lines, tagged personal");
+    await expect(page.getByRole("button", { name: "Mark entered in Goodbudget" })).toBeVisible();
+    await page.reload();
+    await expect(recorded).toBeVisible();
+    await recorded.getByRole("link", { name: "View in Transactions" }).click();
+    await expect(page).toHaveURL(/\/transactions$/);
+    const payment = page.getByRole("row").filter({ has: page.getByRole("rowheader", { name: "Demo Split payment", exact: true }) });
+    await expect(payment).toContainText("−$40.00");
+    await expect(payment).toContainText("Everyday Checking");
+    await expect(payment).toContainText("Food › Groceries");
+    await expect(payment).toContainText("Food › Dining");
+    await expect(payment).toContainText("Card payment");
+    await expect(payment.getByLabel("Not cleared")).toBeVisible();
+
+    // Restore the seeded ledger for the independent Transactions journeys.
+    await payment.getByRole("button", { name: "Edit Demo Split payment" }).click();
+    const editor = page.getByRole("form", { name: "Edit transaction" });
+    await editor.getByRole("button", { name: "Delete", exact: true }).click();
+    await editor.getByRole("button", { name: "Confirm delete" }).click();
+    await expect(payment).toHaveCount(0);
+    await page.goto(splitUrl);
+    await expect(page.getByRole("button", { name: "Record payment", exact: true })).toBeEnabled();
   });
 
   test("cancels and confirms Reset on a seeded card", async ({ page }) => {

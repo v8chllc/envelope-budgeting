@@ -49,12 +49,12 @@ export async function seedDemo({ withoutKey = false }: { withoutKey?: boolean } 
   const supplies = envelopes.find((category) => category.name === "Supplies")!.id;
   const travel = envelopes.find((category) => category.name === "Travel")!.id;
 
-  for (const name of ["Demo Upload", "Demo Reconcile", "Demo Categorize", "Demo Done"]) {
+  for (const name of ["Demo Upload", "Demo Reconcile", "Demo Categorize", "Demo Done", "Demo Split"]) {
     requireSuccess(await addCard(userId, { name, format: "amex" }));
   }
   const cards = await getCards(userId);
   const csv = "Date,Description,Amount\n11/01/2026,Example Market,25.00\n11/02/2026,Example Cafe,15.00";
-  for (const name of ["Demo Reconcile", "Demo Categorize", "Demo Done"]) {
+  for (const name of ["Demo Reconcile", "Demo Categorize", "Demo Done", "Demo Split"]) {
     const card = cards.find((item) => item.name === name)!;
     requireSuccess(await loadRun(userId, card.id, csv, 4000));
     if (name === "Demo Reconcile") continue;
@@ -62,8 +62,8 @@ export async function seedDemo({ withoutKey = false }: { withoutKey?: boolean } 
     if (snapshot.kind !== "run") throw new Error("Missing demo run.");
     for (const row of snapshot.rows) {
       requireSuccess(await setRowOpen(userId, card.id, row.id, true));
-      if (name === "Demo Done") {
-        requireSuccess(await setRowEnvelope(userId, card.id, row.id, row.description === "Example Market" ? groceries : dining, true));
+      if (name === "Demo Done" || name === "Demo Split") {
+        requireSuccess(await setRowEnvelope(userId, card.id, row.id, row.description === "Example Market" ? groceries : dining, name === "Demo Done"));
       }
     }
     if (name === "Demo Done") requireSuccess(await markRunDone(userId, card.id, snapshot.run.id));

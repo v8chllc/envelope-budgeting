@@ -112,7 +112,7 @@ afterAll(async () => {
   await pool.end();
 });
 
-it("replaces the budget with the same synthetic data and all four card states on every seed", async () => {
+it("replaces the budget with the same synthetic data and all five card states on every seed", async () => {
   expect(await seed()).toEqual({ code: 0, stderr: "" });
   const first = await snapshot();
   expect(await cardSnapshot()).toEqual([
@@ -120,11 +120,11 @@ it("replaces the budget with the same synthetic data and all four card states on
     [{ name: "Dining" }, { name: "Groceries" }, { name: "Supplies" }, { name: "Travel" }],
     [
       { name: "Demo Categorize", step: "Categorize" }, { name: "Demo Done", step: "Done" },
-      { name: "Demo Reconcile", step: "Reconcile" }, { name: "Demo Upload", step: "Upload" },
+      { name: "Demo Reconcile", step: "Reconcile" }, { name: "Demo Split", step: "Split ready" }, { name: "Demo Upload", step: "Upload" },
     ],
     [{ text: "Example Cafe" }, { text: "Example Market" }],
     [{ text: "Example Cafe" }, { text: "Example Market" }],
-    [{ count: 6 }],
+    [{ count: 8 }],
   ]);
   const accounts = await pool.query("select name, kind from budget_account order by name");
   expect(accounts.rows).toEqual([
@@ -132,7 +132,8 @@ it("replaces the budget with the same synthetic data and all four card states on
     { name: "Everyday Checking", kind: "checking" },
   ]);
   expect((await pool.query("select name from tag order by name")).rows).toEqual([{ name: "biz" }, { name: "personal" }]);
-  expect((await pool.query("select count(*)::int as count from card where default_account_id is not null and default_tag_id is not null")).rows).toEqual([{ count: 4 }]);
+  expect((await pool.query("select count(*)::int as count from card where default_account_id is not null and default_tag_id is not null")).rows).toEqual([{ count: 5 }]);
+  expect((await pool.query('select budget_account.kind, budget_account.name as account, tag.name as tag, run.recorded_payment_id from card join run on run.card_id = card.id join budget_account on budget_account.id = card.default_account_id join tag on tag.id = card.default_tag_id where card.name = \'Demo Split\'')).rows).toEqual([{ kind: "checking", account: "Everyday Checking", tag: "personal", recorded_payment_id: null }]);
   expect((await pool.query("select kind, count(*)::int as count from ledger_transaction group by kind order by kind")).rows).toEqual([
     { kind: "adjustment", count: 1 }, { kind: "expense", count: 4 }, { kind: "income", count: 1 }, { kind: "transfer", count: 1 },
   ]);
