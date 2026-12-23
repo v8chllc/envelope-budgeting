@@ -32,7 +32,7 @@ describe("Upload rendering and input controls", () => {
       "Replaces this card's latest run", "Cancel",
     ]) expect(text(html)).toContain(copy);
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Load rows<\/button>/);
-    expect(html).toMatch(/href="\/"[^>]*>Cancel<\/a>/);
+    expect(html).toMatch(/href="\/cards"[^>]*>Cancel<\/a>/);
     expect(html).toContain('type="file"');
     expect(html.match(/<input id="upload-balance"[^>]*>/)![0]).not.toContain("maxLength");
     expect(html).toContain('accept=".csv,text/csv"');

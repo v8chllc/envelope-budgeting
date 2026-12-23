@@ -27,7 +27,8 @@ describe("Settings rendering", () => {
   it("renders top bar destinations and the shared Settings heading and tabs", () => {
     const bar = renderToStaticMarkup(<TopBar />);
     expect(text(bar)).toContain("Envelope Budgeting");
-    expect(bar).toMatch(/href="\/"[^>]*>Cards<\/a>/);
+    expect(bar).toMatch(/href="\/"[^>]*>Budget<\/a>/);
+    expect(bar).toMatch(/href="\/cards"[^>]*>Cards<\/a>/);
     expect(bar).toMatch(/href="\/settings\/categories"[^>]*>Settings<\/a>/);
     expect(bar).toMatch(/<button[^>]*>Sign out<\/button>/);
     for (const tab of ["categories", "cards", "mappings", "notes", "claude"] as const) {

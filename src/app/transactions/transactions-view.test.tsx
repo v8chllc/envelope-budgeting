@@ -69,7 +69,7 @@ it("shows every transaction field in descending date order and filters inclusive
 it("shows the empty state and Cards link for an empty ledger", async () => {
   await act(async () => root.render(<TransactionsView {...props} transactions={[]} />));
   expect(container.textContent).toContain("No transactions yet");
-  expect(container.querySelector('a[href="/"]')?.textContent).toBe("Go to Cards");
+  expect(container.querySelector('a[href="/cards"]')?.textContent).toBe("Go to Cards");
 });
 
 const button = (label: string, area: ParentNode = container) => [...area.querySelectorAll("button")].find((item) => item.textContent === label)!;

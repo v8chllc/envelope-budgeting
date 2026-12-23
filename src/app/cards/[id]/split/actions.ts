@@ -8,7 +8,7 @@ export async function submitMarkEntered(cardId: string, expectedRunId: string) {
   const result = await markRunDone(cardId, expectedRunId);
   if (!result) redirect("/sign-in");
   if ("error" in result) return result.error;
-  revalidatePath("/");
+  revalidatePath("/cards");
   revalidatePath(`/cards/${encodeURIComponent(cardId)}/split`);
-  redirect("/");
+  redirect("/cards");
 }

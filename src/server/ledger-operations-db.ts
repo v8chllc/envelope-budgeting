@@ -693,7 +693,7 @@ export async function readBalanceDetails(tx: LedgerWriteTransaction, userId: str
     availableCents: balanceCents(overallTotals.availableCents),
     availableByTag: tagTotals.map((item) => ({ tagId: item.tagId, availableCents: balanceCents(item.availableCents) })),
   };
-  return { balances, overall: overallTotals, tags: tagTotals, tagsByEnvelope };
+  return { balances, overall: overallTotals, tags: tagTotals, tagsByEnvelope, accounts };
 }
 
 export async function getBalances(userId: string) {

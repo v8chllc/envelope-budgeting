@@ -7,7 +7,7 @@ import { BatchPanel } from "./batch-panel";
 import { useState, useTransition } from "react";
 import { money, transactionDate } from "@/lib/run-format";
 import type { getAccounts, getBatches, getTags, getTransactions } from "@/server/ledger-operations";
-import { secondaryButton } from "./styles";
+import { badgeStyle, secondaryButton } from "./styles";
 
 export type Transaction = NonNullable<Awaited<ReturnType<typeof getTransactions>>>[number];
 export type TransactionsProps = {
@@ -21,7 +21,7 @@ export type TransactionsProps = {
 };
 
 const filterStyle = "block rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm font-normal";
-const badgeStyle = "inline-block rounded-md border px-2 py-1 text-xs font-medium whitespace-nowrap";
+
 
 export function TransactionsView({ accounts, tags, transactions, batches, categories, recorded, batchEdits }: TransactionsProps) {
   const router = useRouter();
@@ -53,7 +53,7 @@ export function TransactionsView({ accounts, tags, transactions, batches, catego
     {transactions.length === 0 && !selectedBatch ? <section className="space-y-2 rounded-lg border border-gray-200 bg-white px-6 py-12 text-center">
       <h2 className="text-xl font-semibold">No transactions yet</h2>
       <p className="text-sm text-gray-500">Claude adds bank transactions through the MCP server. Recording a card payment from its split adds one too.</p>
-      <div className="pt-2"><Link href="/" className={secondaryButton}>Go to Cards</Link></div>
+      <div className="pt-2"><Link href="/cards" className={secondaryButton}>Go to Cards</Link></div>
     </section> : <>
       {edited ? <TransactionEditor key={edited.id} transaction={edited} accounts={accounts} tags={tags} categories={categories} source={<><SourceBadge row={edited} />{editedBatch && <span className="text-xs text-gray-500">Batch {batchNumbers.get(editedBatch.id)}, imported {new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "America/Chicago" }).format(editedBatch.createdAt)}</span>}{!editedBatch && recorded[edited.id] && <span className="text-xs font-medium text-gray-500">Recorded {new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "America/Chicago" }).format(recorded[edited.id])}</span>}</>} onCancel={() => setEditing(null)} onDone={() => { setEditing(null); startRefresh(() => router.refresh()); }} /> : <div className="flex flex-wrap items-start gap-3 text-sm">
         <label className="space-y-2 font-medium">Account

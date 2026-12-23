@@ -100,11 +100,11 @@ describe.sequential("Settings exported page paths", () => {
     for (const html of [categories, cards, renderToStaticMarkup(await HomePage())]) {
       expect(html).toContain('aria-label="Main navigation"');
       expect(html).toMatch(/href="\/settings\/categories"[^>]*>Settings<\/a>/);
-      expect(html).toMatch(/href="\/"[^>]*>Cards<\/a>/);
+      expect(html).toMatch(/href="\/cards"[^>]*>Cards<\/a>/);
       expect(html).toContain("Sign out");
     }
     const home = renderToStaticMarkup(await HomePage());
-    expect(home).toMatch(/<h1[^>]*>Cards<\/h1>/);
+    expect(home).toMatch(/<h1[^>]*>Budget<\/h1>/);
     expect(home).not.toContain("Signed in as");
     expect(home.match(/>Sign out<\/button>/g)).toHaveLength(1);
     state.headers = new Headers();

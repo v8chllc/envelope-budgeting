@@ -51,7 +51,7 @@ export function Onboarding() {
         <div className="flex flex-wrap items-center gap-2"><h1 className="text-xl font-semibold">Your key is ready</h1><ActiveBadge /></div>
         <p className="text-sm text-gray-600">Created {formatKeyDate(dates.createdAt)}. Not used yet. Once Claude Code has the configuration, ask it to read your budget to check the connection.</p>
         {/* A fresh document discards the keyless App Router history payload. */}
-        <button type="button" className={primaryButton} onClick={() => window.location.assign(new URL("/", window.location.origin))}>Go to Cards</button>
+        <button type="button" className={primaryButton} onClick={() => window.location.assign(new URL("/", window.location.origin))}>Go to Budget</button>
         <p className="text-sm text-gray-500">Replace the key any time in Settings › Claude.</p>
       </> : <>
         <h1 className="text-xl font-semibold">Connect Claude to your budget</h1>
