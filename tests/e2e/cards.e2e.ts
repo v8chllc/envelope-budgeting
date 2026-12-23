@@ -55,7 +55,7 @@ test.describe.serial("seeded Cards journeys", () => {
   });
 
   test("records a seeded Split payment and sees it in Transactions", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/cards");
     await card(page, "Demo Split").getByRole("link", { name: "View split" }).click();
     await expect(page.getByRole("heading", { name: "Demo Split: split" })).toBeVisible();
     const splitUrl = page.url();

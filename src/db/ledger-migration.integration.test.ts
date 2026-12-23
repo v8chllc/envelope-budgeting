@@ -86,7 +86,7 @@ it("migrates a populated prior deployment and lets its legacy writer finish befo
 
 it("adds an empty payment link to existing runs without changing the prior deployment's writes", async () => {
   await resetSchema();
-  await new PgDialect().migrate(migrations.slice(0, 11), db._.session as unknown as Parameters<PgDialect["migrate"]>[1], config);
+  await new PgDialect().migrate(migrations.slice(0, 12), db._.session as unknown as Parameters<PgDialect["migrate"]>[1], config);
   await pool.query(`insert into "user" (id, name, email) values ('owner','Example','owner@example.invalid');
     insert into card (id, name, format, user_id) values ('card','Example card','amex','owner');
     insert into run (id, card_id, balance_cents, done_at) values ('run','card',100,now());`);
