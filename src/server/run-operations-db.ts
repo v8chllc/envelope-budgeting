@@ -1,6 +1,6 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { and, asc, desc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, sql } from "drizzle-orm";
 import { card, envelope, folder, payeeMapping, run, runRow, transactionNote } from "../db/budget-schema";
 import { ROWS_PER_BULK_BATCH, type BulkCategorySelection } from "../lib/bulk-category-selection";
 import { budgetTree, compareNames, envelopePath, folderPath } from "../lib/budget-tree";
@@ -24,7 +24,7 @@ function runState(latest: { balanceCents: number; doneAt: Date | null }, rows: {
   return { openTotalCents, differenceCents, step };
 }
 
-export async function loadRun(cardId: string, csv: string, balanceCents: number): Promise<LoadResult> {
+export async function loadRun(userId: string, cardId: string, csv: string, balanceCents: number): Promise<LoadResult> {
   if (typeof cardId !== "string") return null;
   if (!Number.isSafeInteger(balanceCents)) return { error: { kind: "balance_error" } };
   if (typeof csv !== "string") return { error: { kind: "columns_mismatch" } };
@@ -33,11 +33,11 @@ export async function loadRun(cardId: string, csv: string, balanceCents: number)
       // Share the Settings lock so format changes, card deletion and replacement
       // observe one another's committed state before resolving the card.
       await tx.execute(sql`select pg_advisory_xact_lock(169883, 2)`);
-      const [selectedCard] = await tx.select({ id: card.id, name: card.name, format: card.format }).from(card).where(eq(card.id, cardId));
+      const [selectedCard] = await tx.select({ id: card.id, name: card.name, format: card.format }).from(card).where(and(eq(card.id, cardId), eq(card.userId, userId)));
       if (!selectedCard) return { error: { kind: "missing_card" } };
       const converted = selectedCard.format === "amex" ? amex(csv) : chase(csv);
       if (converted.kind !== "rows") return { error: converted };
-      const assignments = importAssignments(converted.rows, await tx.select().from(payeeMapping), await tx.select().from(transactionNote));
+      const assignments = importAssignments(converted.rows, await tx.select().from(payeeMapping).where(eq(payeeMapping.userId, userId)), await tx.select().from(transactionNote).where(eq(transactionNote.userId, userId)));
       await tx.delete(run).where(eq(run.cardId, cardId));
       const runId = randomUUID();
       await tx.insert(run).values({ id: runId, cardId, balanceCents });
@@ -51,12 +51,12 @@ export async function loadRun(cardId: string, csv: string, balanceCents: number)
   }
 }
 
-export async function getCardsHome() {
+export async function getCardsHome(userId: string) {
   return getDatabase().transaction(async (tx) => {
     await tx.execute(sql`set transaction isolation level repeatable read, read only`);
-    const cards = (await tx.select({ id: card.id, name: card.name, format: card.format }).from(card)).sort(compareNames);
-    const runs = await tx.select().from(run);
-    const rows = await tx.select().from(runRow);
+    const cards = (await tx.select({ id: card.id, name: card.name, format: card.format }).from(card).where(eq(card.userId, userId))).sort(compareNames);
+    const runs = await tx.select(getTableColumns(run)).from(run).innerJoin(card, eq(run.cardId, card.id)).where(eq(card.userId, userId));
+    const rows = await tx.select(getTableColumns(runRow)).from(runRow).innerJoin(run, eq(runRow.runId, run.id)).innerJoin(card, eq(run.cardId, card.id)).where(eq(card.userId, userId));
     return cards.map((selectedCard) => {
       const latest = runs.find((item) => item.cardId === selectedCard.id);
       if (!latest) return { ...selectedCard, run: null };
@@ -66,12 +66,12 @@ export async function getCardsHome() {
   });
 }
 
-export async function resetRun(cardId: string, expectedRunId: string): Promise<{ ok: true } | { error: { kind: "not_found" | "conflict" } } | null> {
+export async function resetRun(userId: string, cardId: string, expectedRunId: string): Promise<{ ok: true } | { error: { kind: "not_found" | "conflict" } } | null> {
   if (typeof cardId !== "string") return { error: { kind: "not_found" } };
   try {
     return await getDatabase().transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(169883, 2)`);
-      const [latest] = await tx.select({ id: run.id }).from(run).where(eq(run.cardId, cardId));
+      const [latest] = await tx.select({ id: run.id }).from(run).innerJoin(card, eq(run.cardId, card.id)).where(and(eq(run.cardId, cardId), eq(card.userId, userId)));
       if (!latest) return { error: { kind: "not_found" } };
       if (typeof expectedRunId !== "string" || latest.id !== expectedRunId) return { error: { kind: "conflict" } };
       // Deleting the current run cascades to its rows, leaving saved rules intact.
@@ -86,25 +86,25 @@ export async function resetRun(cardId: string, expectedRunId: string): Promise<{
 export type ReconcileResult = { ok: true } | { error: { kind: "not_found" | "balance_error" | "conflict" } } | null;
 
 /** Read the card, its current run and every row from one snapshot. */
-export async function getReconcile(cardId: string) {
+export async function getReconcile(userId: string, cardId: string) {
   if (typeof cardId !== "string") return { kind: "not_found" } as const;
   return getDatabase().transaction(async (tx) => {
     await tx.execute(sql`set transaction isolation level repeatable read, read only`);
-    const [selectedCard] = await tx.select({ id: card.id, name: card.name, format: card.format }).from(card).where(eq(card.id, cardId));
+    const [selectedCard] = await tx.select({ id: card.id, name: card.name, format: card.format }).from(card).where(and(eq(card.id, cardId), eq(card.userId, userId)));
     if (!selectedCard) return { kind: "not_found" } as const;
-    const [latest] = await tx.select().from(run).where(eq(run.cardId, cardId));
+    const [latest] = await tx.select(getTableColumns(run)).from(run).innerJoin(card, eq(run.cardId, card.id)).where(and(eq(run.cardId, cardId), eq(card.userId, userId)));
     if (!latest) return { kind: "no_run", card: selectedCard } as const;
     const rows = await tx.select().from(runRow).where(eq(runRow.runId, latest.id)).orderBy(desc(runRow.date), asc(runRow.position));
     return { kind: "run", card: selectedCard, run: latest, rows } as const;
   });
 }
 
-export async function setRowOpen(cardId: string, rowId: string, open: boolean): Promise<ReconcileResult> {
+export async function setRowOpen(userId: string, cardId: string, rowId: string, open: boolean): Promise<ReconcileResult> {
   if (typeof cardId !== "string" || typeof rowId !== "string" || typeof open !== "boolean") return { error: { kind: "not_found" } };
   try {
     return await getDatabase().transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(169883, 2)`);
-      const [latest] = await tx.select().from(run).where(eq(run.cardId, cardId));
+      const [latest] = await tx.select(getTableColumns(run)).from(run).innerJoin(card, eq(run.cardId, card.id)).where(and(eq(run.cardId, cardId), eq(card.userId, userId)));
       if (!latest) return { error: { kind: "not_found" } };
       const changed = await tx.update(runRow).set({ open }).where(and(eq(runRow.id, rowId), eq(runRow.runId, latest.id))).returning({ id: runRow.id });
       if (!changed.length) return { error: { kind: "not_found" } };
@@ -116,14 +116,14 @@ export async function setRowOpen(cardId: string, rowId: string, open: boolean): 
   }
 }
 
-export async function updateRunBalance(cardId: string, value: string, expectedRunId: string): Promise<ReconcileResult> {
+export async function updateRunBalance(userId: string, cardId: string, value: string, expectedRunId: string): Promise<ReconcileResult> {
   const balanceCents = typeof value === "string" ? parseCents(value) : null;
   if (balanceCents === null) return { error: { kind: "balance_error" } };
   if (typeof cardId !== "string") return { error: { kind: "not_found" } };
   try {
     return await getDatabase().transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(169883, 2)`);
-      const [latest] = await tx.select().from(run).where(eq(run.cardId, cardId));
+      const [latest] = await tx.select(getTableColumns(run)).from(run).innerJoin(card, eq(run.cardId, card.id)).where(and(eq(run.cardId, cardId), eq(card.userId, userId)));
       if (!latest) return { error: { kind: "not_found" } };
       // The rendered identity is a precondition, never a resource selector.
       if (typeof expectedRunId !== "string" || latest.id !== expectedRunId) return { error: { kind: "conflict" } };
@@ -136,17 +136,17 @@ export async function updateRunBalance(cardId: string, value: string, expectedRu
 }
 
 /** Category data and open rows share a snapshot with the current run. */
-async function getCategoryRun(cardId: string, picker = false) {
+async function getCategoryRun(userId: string, cardId: string, picker = false) {
   if (typeof cardId !== "string") return { kind: "not_found" } as const;
   return getDatabase().transaction(async (tx) => {
     await tx.execute(sql`set transaction isolation level repeatable read, read only`);
-    const [selectedCard] = await tx.select({ id: card.id, name: card.name, format: card.format }).from(card).where(eq(card.id, cardId));
+    const [selectedCard] = await tx.select({ id: card.id, name: card.name, format: card.format }).from(card).where(and(eq(card.id, cardId), eq(card.userId, userId)));
     if (!selectedCard) return { kind: "not_found" } as const;
-    const [latest] = await tx.select().from(run).where(eq(run.cardId, cardId));
+    const [latest] = await tx.select(getTableColumns(run)).from(run).innerJoin(card, eq(run.cardId, card.id)).where(and(eq(run.cardId, cardId), eq(card.userId, userId)));
     if (!latest) return { kind: "no_run", card: selectedCard } as const;
     const rows = await tx.select().from(runRow).where(and(eq(runRow.runId, latest.id), eq(runRow.open, true))).orderBy(desc(runRow.date), asc(runRow.position));
-    const folders = await tx.select().from(folder);
-    const envelopes = await tx.select().from(envelope);
+    const folders = await tx.select().from(folder).where(eq(folder.userId, userId));
+    const envelopes = await tx.select().from(envelope).where(eq(envelope.userId, userId));
     const byId = new Map(envelopes.map((item) => [item.id, item]));
     const categories: CategoryOption[] = budgetTree(folders, envelopes).filter((item) => item.kind === "envelope").map((item) => {
       const category = byId.get(item.id)!;
@@ -164,12 +164,12 @@ async function getCategoryRun(cardId: string, picker = false) {
   });
 }
 
-export async function getCategorize(cardId: string) {
-  return getCategoryRun(cardId, true);
+export async function getCategorize(userId: string, cardId: string) {
+  return getCategoryRun(userId, cardId, true);
 }
 
-export async function getSplit(cardId: string) {
-  const snapshot = await getCategoryRun(cardId);
+export async function getSplit(userId: string, cardId: string) {
+  const snapshot = await getCategoryRun(userId, cardId);
   if (snapshot?.kind !== "run") return snapshot;
   const totals = new Map<string, number>();
   for (const row of snapshot.rows) {
@@ -182,7 +182,7 @@ export async function getSplit(cardId: string) {
 type Transaction = Parameters<Parameters<ReturnType<typeof getDatabase>["transaction"]>[0]>[0];
 
 async function rememberPayees(userId: string, tx: Transaction, rows: { description: string; position: number }[], envelopeId: string) {
-  const mappings = await tx.select().from(payeeMapping);
+  const mappings = await tx.select().from(payeeMapping).where(eq(payeeMapping.userId, userId));
   const seen = new Set<string>();
   const updated = new Set<string>();
   // Match against the state at the start of the save, in file order.
@@ -194,7 +194,7 @@ async function rememberPayees(userId: string, tx: Transaction, rows: { descripti
     if (matches.length === 1) {
       const id = matches[0].id;
       if (!updated.has(id)) {
-        await tx.update(payeeMapping).set({ userId, envelopeId }).where(eq(payeeMapping.id, id));
+        await tx.update(payeeMapping).set({ envelopeId }).where(and(eq(payeeMapping.id, id), eq(payeeMapping.userId, userId)));
         updated.add(id);
       }
     } else {
@@ -208,9 +208,9 @@ export async function setRowEnvelope(userId: string, cardId: string, rowId: stri
   try {
     return await getDatabase().transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(169883, 2)`);
-      const [latest] = await tx.select().from(run).where(eq(run.cardId, cardId));
+      const [latest] = await tx.select(getTableColumns(run)).from(run).innerJoin(card, eq(run.cardId, card.id)).where(and(eq(run.cardId, cardId), eq(card.userId, userId)));
       if (!latest) return { error: { kind: "not_found" } };
-      const [category] = await tx.select({ id: envelope.id }).from(envelope).where(eq(envelope.id, envelopeId));
+      const [category] = await tx.select({ id: envelope.id }).from(envelope).where(and(eq(envelope.id, envelopeId), eq(envelope.userId, userId)));
       if (!category) return { error: { kind: "not_found" } };
       const changed = await tx.update(runRow).set({ envelopeId, categorySource: null }).where(and(eq(runRow.id, rowId), eq(runRow.runId, latest.id), eq(runRow.open, true))).returning({ description: runRow.description, position: runRow.position });
       if (!changed.length) return { error: { kind: "not_found" } };
@@ -239,9 +239,9 @@ export async function setRowsEnvelope(userId: string, cardId: string, selection:
   try {
     return await getDatabase().transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(169883, 2)`);
-      const [latest] = await tx.select({ id: run.id }).from(run).where(eq(run.cardId, cardId));
+      const [latest] = await tx.select({ id: run.id }).from(run).innerJoin(card, eq(run.cardId, card.id)).where(and(eq(run.cardId, cardId), eq(card.userId, userId)));
       if (!latest) return notFound;
-      const [category] = await tx.select({ id: envelope.id }).from(envelope).where(eq(envelope.id, envelopeId));
+      const [category] = await tx.select({ id: envelope.id }).from(envelope).where(and(eq(envelope.id, envelopeId), eq(envelope.userId, userId)));
       if (!category) return notFound;
 
       // Bind the selection as one array parameter, even for a full run.
@@ -263,12 +263,12 @@ export async function setRowsEnvelope(userId: string, cardId: string, selection:
   }
 }
 
-export async function markRunDone(cardId: string, expectedRunId: string): Promise<ReconcileResult> {
+export async function markRunDone(userId: string, cardId: string, expectedRunId: string): Promise<ReconcileResult> {
   if (typeof cardId !== "string") return { error: { kind: "not_found" } };
   try {
     return await getDatabase().transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(169883, 2)`);
-      const [latest] = await tx.select().from(run).where(eq(run.cardId, cardId));
+      const [latest] = await tx.select(getTableColumns(run)).from(run).innerJoin(card, eq(run.cardId, card.id)).where(and(eq(run.cardId, cardId), eq(card.userId, userId)));
       if (!latest) return { error: { kind: "not_found" } };
       if (typeof expectedRunId !== "string" || latest.id !== expectedRunId) return { error: { kind: "conflict" } };
       const rows = await tx.select().from(runRow).where(and(eq(runRow.runId, latest.id), eq(runRow.open, true)));

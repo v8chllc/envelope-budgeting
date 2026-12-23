@@ -23,25 +23,25 @@ afterAll(async () => { await pool.end(); });
 it("takes a synthetic card from upload to Done without a session", async () => {
   expect(await addEnvelope(userId, { name: "Example category", folderId: null })).toEqual({ ok: true });
   expect(await addCard(userId, { name: "Example Amex", format: "amex" })).toEqual({ ok: true });
-  const [category] = (await getBudgetTree()).envelopes;
-  const [card] = await getCards();
+  const [category] = (await getBudgetTree(userId)).envelopes;
+  const [card] = await getCards(userId);
 
   const csv = "Date,Description,Amount\n11/01/2026,Example shop,12.50\n11/02/2026,Example refund,-2.50";
-  expect(await loadRun(card.id, csv, 1000)).toEqual({ ok: true });
-  expect((await getCardsHome()).find((item) => item.id === card.id)?.run?.step).toBe("Reconcile");
+  expect(await loadRun(userId, card.id, csv, 1000)).toEqual({ ok: true });
+  expect((await getCardsHome(userId)).find((item) => item.id === card.id)?.run?.step).toBe("Reconcile");
 
-  const reconcile = await getReconcile(card.id);
+  const reconcile = await getReconcile(userId, card.id);
   expect(reconcile.kind).toBe("run");
   if (reconcile.kind !== "run") throw new Error("Card has no run");
   expect(reconcile.rows).toHaveLength(2);
   for (const row of reconcile.rows) {
-    expect(await setRowOpen(card.id, row.id, true)).toEqual({ ok: true });
+    expect(await setRowOpen(userId, card.id, row.id, true)).toEqual({ ok: true });
   }
-  expect((await getCardsHome()).find((item) => item.id === card.id)?.run?.step).toBe("Categorize");
+  expect((await getCardsHome(userId)).find((item) => item.id === card.id)?.run?.step).toBe("Categorize");
 
   expect(await setRowsEnvelope(userId, card.id, reconcile.rows.map((row) => row.id), category.id)).toEqual({ ok: true });
-  expect((await getCardsHome()).find((item) => item.id === card.id)?.run?.step).toBe("Split ready");
+  expect((await getCardsHome(userId)).find((item) => item.id === card.id)?.run?.step).toBe("Split ready");
 
-  expect(await markRunDone(card.id, reconcile.run.id)).toEqual({ ok: true });
-  expect((await getCardsHome()).find((item) => item.id === card.id)?.run?.step).toBe("Done");
+  expect(await markRunDone(userId, card.id, reconcile.run.id)).toEqual({ ok: true });
+  expect((await getCardsHome(userId)).find((item) => item.id === card.id)?.run?.step).toBe("Done");
 });

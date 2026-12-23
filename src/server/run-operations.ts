@@ -11,7 +11,8 @@ import { getSettingsSession } from "./session";
 export type { LoadError, LoadResult, RunStep, CategoryOption, ReconcileResult } from "./run-operations-db";
 
 export async function loadRun(cardId: string, formData: FormData): Promise<LoadResult> {
-  if (!await getSettingsSession()) return null;
+  const session = await getSettingsSession();
+  if (!session) return null;
   if (typeof cardId !== "string" || !(formData instanceof FormData)) return null;
   const balance = formData.get("balance");
   const balanceCents = typeof balance === "string" ? parseCents(balance) : null;
@@ -21,42 +22,49 @@ export async function loadRun(cardId: string, formData: FormData): Promise<LoadR
   if (fileTooLarge(file.size)) throw new Error("Unable to load this export.");
   // Neither file names nor unneeded CSV columns enter the persistence boundary.
   const csv = await file.text();
-  return operations.loadRun(cardId, csv, balanceCents);
+  return operations.loadRun(session.user.id, cardId, csv, balanceCents);
 }
 
 export async function getCardsHome() {
-  if (!await getSettingsSession()) return null;
-  return operations.getCardsHome();
+  const session = await getSettingsSession();
+  if (!session) return null;
+  return operations.getCardsHome(session.user.id);
 }
 
 export async function resetRun(cardId: string, expectedRunId: string): Promise<{ ok: true } | { error: { kind: "not_found" | "conflict" } } | null> {
-  if (!await getSettingsSession()) return null;
-  return operations.resetRun(cardId, expectedRunId);
+  const session = await getSettingsSession();
+  if (!session) return null;
+  return operations.resetRun(session.user.id, cardId, expectedRunId);
 }
 
 export async function getReconcile(cardId: string) {
-  if (!await getSettingsSession()) return null;
-  return operations.getReconcile(cardId);
+  const session = await getSettingsSession();
+  if (!session) return null;
+  return operations.getReconcile(session.user.id, cardId);
 }
 
 export async function setRowOpen(cardId: string, rowId: string, open: boolean): Promise<ReconcileResult> {
-  if (!await getSettingsSession()) return null;
-  return operations.setRowOpen(cardId, rowId, open);
+  const session = await getSettingsSession();
+  if (!session) return null;
+  return operations.setRowOpen(session.user.id, cardId, rowId, open);
 }
 
 export async function updateRunBalance(cardId: string, value: string, expectedRunId: string): Promise<ReconcileResult> {
-  if (!await getSettingsSession()) return null;
-  return operations.updateRunBalance(cardId, value, expectedRunId);
+  const session = await getSettingsSession();
+  if (!session) return null;
+  return operations.updateRunBalance(session.user.id, cardId, value, expectedRunId);
 }
 
 export async function getCategorize(cardId: string) {
-  if (!await getSettingsSession()) return null;
-  return operations.getCategorize(cardId);
+  const session = await getSettingsSession();
+  if (!session) return null;
+  return operations.getCategorize(session.user.id, cardId);
 }
 
 export async function getSplit(cardId: string) {
-  if (!await getSettingsSession()) return null;
-  return operations.getSplit(cardId);
+  const session = await getSettingsSession();
+  if (!session) return null;
+  return operations.getSplit(session.user.id, cardId);
 }
 
 export async function setRowEnvelope(cardId: string, rowId: string, envelopeId: string, remember = false): Promise<ReconcileResult> {
@@ -72,6 +80,7 @@ export async function setRowsEnvelope(cardId: string, selection: string[] | Bulk
 }
 
 export async function markRunDone(cardId: string, expectedRunId: string): Promise<ReconcileResult> {
-  if (!await getSettingsSession()) return null;
-  return operations.markRunDone(cardId, expectedRunId);
+  const session = await getSettingsSession();
+  if (!session) return null;
+  return operations.markRunDone(session.user.id, cardId, expectedRunId);
 }

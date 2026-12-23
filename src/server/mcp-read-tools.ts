@@ -34,7 +34,7 @@ export function createReadMcpServer(userId: string) {
   }, () => readResult(() => getAccounts(userId)));
   server.registerTool("get_categories", {
     description: "Read the category tree, including folders.", inputSchema: z.strictObject({}), annotations,
-  }, () => readResult(getBudgetTree));
+  }, () => readResult(() => getBudgetTree(userId)));
   server.registerTool("get_tags", {
     description: "Read budget tags.", inputSchema: z.strictObject({}), annotations,
   }, () => readResult(() => getTags(userId)));

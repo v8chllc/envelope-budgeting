@@ -157,8 +157,7 @@ accounts or summarize transactions. The server includes these read-only tools:
 - `get_transactions` with optional `accountId`, inclusive calendar dates
   `from` and `to`, `categoryId` (any transaction line), and `tagId` filters.
 
-Account, tag, batch and transaction reads use the key owner's data.
-Categories and balances follow the application's current read operations.
+Account, tag, batch, transaction, category and balance reads use the key owner's data.
 Amounts and balances are in whole cents. The server also supports transaction
 imports, reconciliation, entry and setup. See the [MCP tools and safeguards](docs/budget-model.md#mcp-tools-and-safeguards).
 
