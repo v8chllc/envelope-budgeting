@@ -9,7 +9,8 @@ import { localTestDatabaseUrl } from "../../tests/support/local-test-db";
 const pool = new Pool({ connectionString: localTestDatabaseUrl(process.env.TEST_DATABASE_URL) });
 const db = drizzle(pool);
 const config = { migrationsFolder: "drizzle" };
-const migrations = readMigrationFiles(config).slice(0, 9);
+// Limit the migration under test to 0009 even as later migrations are added.
+const migrations = readMigrationFiles(config).slice(0, 10);
 const tables = ["card", "payee_mapping", "transaction_note", "folder", "envelope"];
 
 async function resetSchema() {
@@ -18,7 +19,7 @@ async function resetSchema() {
 
 beforeEach(async () => {
   await resetSchema();
-  await new PgDialect().migrate(migrations, db._.session as unknown as Parameters<PgDialect["migrate"]>[1], config);
+  await new PgDialect().migrate(migrations.slice(0, 9), db._.session as unknown as Parameters<PgDialect["migrate"]>[1], config);
 });
 
 afterAll(async () => {
@@ -50,7 +51,7 @@ async function snapshot() {
   return { data, columns, indexes, journal };
 }
 
-const migrateRequiredOwnership = () => migrate(db, config);
+const migrateRequiredOwnership = () => new PgDialect().migrate(migrations, db._.session as unknown as Parameters<PgDialect["migrate"]>[1], config);
 
 it("backfills only missing owners and refuses ownerless writes to every table", async () => {
   await addUser("owner");
