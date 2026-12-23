@@ -1,5 +1,11 @@
 import { demoDatabaseUrl, clearAmbientPgSettings } from "./demo-database";
 
+const args = process.argv.slice(2);
+if (args.length > 1 || (args.length === 1 && args[0] !== "--without-key")) {
+  process.stderr.write("Usage: pnpm seed:demo [--without-key]\n");
+  process.exit(1);
+}
+
 try {
   process.env.DATABASE_URL = demoDatabaseUrl(process.env.DATABASE_URL);
 } catch (error) {
@@ -13,7 +19,7 @@ try {
   const { seedDemo } = await import("./demo-seed");
   const database = getDatabase();
   try {
-    await seedDemo();
+    await seedDemo({ withoutKey: args.includes("--without-key") });
     process.stdout.write("Created demo budget.\n");
   } finally {
     await database.$client.end();

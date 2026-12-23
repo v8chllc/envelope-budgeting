@@ -6,6 +6,7 @@ import { addNote } from "../src/server/category-rules-db";
 import { getReconcile, loadRun, markRunDone, setRowEnvelope, setRowOpen } from "../src/server/run-operations-db";
 import { addAccount, addTag, addTransaction, getAccounts, getTags, saveBatch, setCardDefaults, setCategoryTag } from "../src/server/ledger-operations-db";
 import { writeLedger } from "../src/server/ledger-write";
+import { createMcpKey, removeMcpKey, replaceMcpKey } from "../src/server/mcp-keys-db";
 import { getServerConfig } from "../src/server/env";
 import { demoDatabaseUrl } from "./demo-database";
 
@@ -13,7 +14,7 @@ function requireSuccess(result: { ok: true } | { error: unknown } | null) {
   if (!result || !("ok" in result)) throw new Error("Demo budget operation failed.");
 }
 
-export async function seedDemo() {
+export async function seedDemo({ withoutKey = false }: { withoutKey?: boolean } = {}) {
   const config = getServerConfig();
   demoDatabaseUrl(config.DATABASE_URL);
   const [email] = config.AUTH_EMAIL_ALLOWLIST;
@@ -67,6 +68,13 @@ export async function seedDemo() {
   requireSuccess(await addNote(userId, { text: "Example Market", amount: "25.00", date: "2026-11-01", envelopeId: groceries }));
   requireSuccess(await addNote(userId, { text: "Example Cafe", amount: "15.00", date: "2026-11-02", envelopeId: dining }));
   await seedLedger(userId, cards, groceries, dining);
+  if (withoutKey) await removeMcpKey(userId);
+  else {
+    // Reseeding generates a fresh random credential for this synthetic owner.
+    // Do not return or print either the credential or its hash.
+    const created = await createMcpKey(userId) ?? await replaceMcpKey(userId);
+    if (!created) throw new Error("Unable to create demo MCP key.");
+  }
 }
 
 async function seedLedger(userId: string, cards: Awaited<ReturnType<typeof getCards>>, groceries: string, dining: string) {

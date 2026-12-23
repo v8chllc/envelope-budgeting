@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { Pool } from "pg";
@@ -18,12 +19,16 @@ clearAmbientPgSettings();
 const pool = new Pool({ connectionString: databaseUrl });
 const exec = promisify(execFile);
 
-async function seed(overrides: Record<string, string> = {}) {
+async function seed(overrides: Record<string, string> = {}, args: string[] = []) {
   try {
-    const result = await exec(process.execPath, ["--conditions=react-server", "--import", "tsx", "scripts/seed-demo.mts"], {
+    const result = await exec(process.execPath, ["--conditions=react-server", "--import", "tsx", "scripts/seed-demo.mts", ...args], {
       env: { ...syntheticServerEnv(databaseUrl), ...overrides },
     });
-    return { code: 0, stderr: result.stderr };
+    // Never expose unexpected stdout/stderr in test diagnostics.
+    if (result.stdout !== "Created demo budget.\n" || result.stderr !== "") {
+      return { code: 0, stderr: "Unexpected seed output." };
+    }
+    return { code: 0, stderr: "" };
   } catch (error) {
     const failure = error as { code: number; stderr: string };
     return { code: failure.code, stderr: failure.stderr };
@@ -209,4 +214,46 @@ it("replaces existing ledger-linked data and change log while preserving authent
   } finally {
     await pool.query("delete from session where id = 'demo-seed-session'");
   }
+});
+
+async function ownerKeyHash() {
+  const result = await pool.query<{ key_hash: string }>(`
+    SELECT key_hash FROM mcp_key JOIN "user" ON mcp_key.user_id = "user".id
+    WHERE "user".email = 'owner@example.invalid'
+  `);
+  return result.rows[0]?.key_hash ?? null;
+}
+
+it("creates a fresh hashed key silently, and --without-key removes only the demo owner's key", async () => {
+  expect(await seed()).toEqual({ code: 0, stderr: "" });
+  const first = await ownerKeyHash();
+  expect(first !== null && /^[0-9a-f]{64}$/.test(first)).toBe(true);
+  expect(await seed()).toEqual({ code: 0, stderr: "" });
+  const second = await ownerKeyHash();
+  expect(second !== null && /^[0-9a-f]{64}$/.test(second) && second !== first).toBe(true);
+
+  const otherHash = createHash("sha256").update(randomBytes(32)).digest("hex");
+  await pool.query(`INSERT INTO "user" (id, name, email) VALUES ('other-demo-test', 'Other synthetic owner', 'other-demo@example.invalid')`);
+  await pool.query("INSERT INTO mcp_key (id, user_id, key_hash) VALUES ('other-demo-key', 'other-demo-test', $1)", [otherHash]);
+  try {
+    expect(await seed({}, ["--without-key"])).toEqual({ code: 0, stderr: "" });
+    expect(await ownerKeyHash() === null).toBe(true);
+    const { rows } = await pool.query<{ key_hash: string }>("SELECT key_hash FROM mcp_key WHERE user_id = 'other-demo-test'");
+    expect(rows.length === 1 && rows[0].key_hash === otherHash).toBe(true);
+    expect(await seed()).toEqual({ code: 0, stderr: "" });
+    expect(await ownerKeyHash() !== null).toBe(true);
+  } finally {
+    await pool.query(`DELETE FROM "user" WHERE id = 'other-demo-test'`);
+  }
+});
+
+it("rejects unknown seed options before changing credentials or the budget", async () => {
+  expect(await seed()).toEqual({ code: 0, stderr: "" });
+  const before = await snapshot();
+  const hash = await ownerKeyHash();
+  const result = await seed({}, ["--unknown"]);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("Usage:");
+  expect(await snapshot()).toEqual(before);
+  expect(await ownerKeyHash() === hash).toBe(true);
 });

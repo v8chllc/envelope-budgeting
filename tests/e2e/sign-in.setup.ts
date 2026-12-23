@@ -1,7 +1,12 @@
-import { expect, test } from "@playwright/test";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { expect, test, type Page } from "@playwright/test";
 import { Pool } from "pg";
 import { localTestDatabaseUrl } from "../support/local-test-db";
-import { browserEmail, browserOrigin } from "../support/browser-env";
+import { browserEmail, browserOrigin, syntheticServerEnv } from "../support/browser-env";
+
+// Authentication and MCP setup pages contain one-time credentials.
+test.use({ screenshot: "off", trace: "off", video: "off" });
 
 const mailpit = "http://127.0.0.1:8025";
 type Message = { ID: string; To: { Address: string }[] };
@@ -27,8 +32,7 @@ async function demoOwnerSessionCount() {
   }
 }
 
-test("sign in through Mailpit", async ({ page }) => {
-  const sessionsBefore = await demoOwnerSessionCount();
+async function signInThroughMailpit(page: Page) {
   const previous = new Set((await messages()).map((message) => message.ID));
   await page.goto("/sign-in");
   await page.getByLabel("Email address").fill(browserEmail);
@@ -54,7 +58,92 @@ test("sign in through Mailpit", async ({ page }) => {
   } catch {
     throw new Error("Unable to redeem local Mailpit sign-in link.");
   }
+}
+
+test("sign in through Mailpit with a seeded key", async ({ page }) => {
+  const sessionsBefore = await demoOwnerSessionCount();
+  await signInThroughMailpit(page);
   await expect(page.getByRole("heading", { name: "Cards", exact: true })).toBeVisible();
   expect(await demoOwnerSessionCount()).toBeGreaterThan(sessionsBefore);
   await page.context().storageState({ path: "playwright/.auth/user.json" });
+});
+
+async function seedWithoutKey() {
+  try {
+    const databaseUrl = localTestDatabaseUrl(process.env.TEST_DATABASE_URL);
+    await promisify(execFile)(process.execPath, ["--conditions=react-server", "--import", "tsx", "scripts/seed-demo.mts", "--without-key"], {
+      env: syntheticServerEnv(databaseUrl),
+    });
+  } catch {
+    throw new Error("Unable to seed a keyless demo budget.");
+  }
+}
+
+async function visibleKey(page: Page) {
+  // The key stays in ephemeral test memory. Never include it in matcher diagnostics.
+  const key = await page.evaluate(() => document.querySelector("code")?.textContent ?? "");
+  if (!/^[0-9a-f]{64}$/.test(key)) throw new Error("Expected a newly generated key.");
+  const commandMatches = await page.evaluate(() => {
+    const key = document.querySelector("code")?.textContent;
+    const command = document.querySelector("pre")?.textContent;
+    return Boolean(key && command?.includes("/api/mcp") && command.includes("Authorization: Bearer " + key));
+  });
+  expect(commandMatches).toBe(true);
+  return key;
+}
+
+test("onboards a keyless owner, replaces the key once, and returns to Cards", async ({ browser }) => {
+  await seedWithoutKey();
+  const context = await browser.newContext({ baseURL: browserOrigin });
+  const page = await context.newPage();
+  let stage = "sign-in";
+  try {
+    await signInThroughMailpit(page);
+    await expect(page.getByRole("heading", { name: "Connect Claude to your budget" })).toBeVisible();
+    await page.goto("/settings/claude");
+    await expect(page).toHaveURL(browserOrigin + "/onboarding");
+    stage = "creation";
+    await page.getByRole("button", { name: "Create key" }).click();
+    await expect(page.getByRole("heading", { name: "Copy your key now" })).toBeVisible();
+    const first = await visibleKey(page);
+    await page.getByRole("button", { name: "I’ve saved my key" }).click();
+    await expect(page.getByRole("heading", { name: "Your key is ready" })).toBeVisible();
+    expect(await page.evaluate(() => !document.querySelector("code") && !document.querySelector("pre"))).toBe(true);
+    await page.getByRole("link", { name: "Go to Cards" }).click();
+    await expect(page.getByRole("heading", { name: "Cards", exact: true })).toBeVisible();
+
+    stage = "replacement";
+    await page.goto("/settings/claude");
+    await expect(page.getByRole("heading", { name: "MCP key" })).toBeVisible();
+    await page.getByRole("button", { name: "Replace key", exact: true }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByRole("heading", { name: "Replace your MCP key?" })).toBeVisible();
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).not.toBeVisible();
+    await page.getByRole("button", { name: "Replace key", exact: true }).click();
+    await dialog.getByRole("button", { name: "Replace key", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Copy your new key now" })).toBeVisible();
+    const replacement = await visibleKey(page);
+    expect(replacement !== first).toBe(true);
+    await page.getByRole("button", { name: "Done" }).click();
+    await expect(page.getByRole("heading", { name: "MCP key" })).toBeVisible();
+    expect(await page.evaluate(() => !document.querySelector("code") && !document.querySelector("pre"))).toBe(true);
+
+    stage = "reload";
+    await page.getByRole("button", { name: "Replace key", exact: true }).click();
+    await dialog.getByRole("button", { name: "Replace key", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Copy your new key now" })).toBeVisible();
+    await visibleKey(page);
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "MCP key" })).toBeVisible();
+    expect(await page.evaluate(() => !document.querySelector("code") && !document.querySelector("pre"))).toBe(true);
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: "Cards", exact: true })).toBeVisible();
+    await context.storageState({ path: "playwright/.auth/user.json" });
+  } catch {
+    throw new Error("Keyless onboarding browser journey failed during " + stage + ".");
+  } finally {
+    // Close sensitive pages even on failure before Playwright collects artifacts.
+    await context.close();
+  }
 });
