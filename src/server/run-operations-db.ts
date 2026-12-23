@@ -37,7 +37,13 @@ export async function loadRun(userId: string, cardId: string, csv: string, balan
       if (!selectedCard) return { error: { kind: "missing_card" } };
       const converted = selectedCard.format === "amex" ? amex(csv) : chase(csv);
       if (converted.kind !== "rows") return { error: converted };
-      const assignments = importAssignments(converted.rows, await tx.select().from(payeeMapping).where(eq(payeeMapping.userId, userId)), await tx.select().from(transactionNote).where(eq(transactionNote.userId, userId)));
+      const mappings = await tx.select(getTableColumns(payeeMapping)).from(payeeMapping)
+        .innerJoin(envelope, eq(payeeMapping.envelopeId, envelope.id))
+        .where(and(eq(payeeMapping.userId, userId), eq(envelope.userId, userId)));
+      const notes = await tx.select(getTableColumns(transactionNote)).from(transactionNote)
+        .innerJoin(envelope, eq(transactionNote.envelopeId, envelope.id))
+        .where(and(eq(transactionNote.userId, userId), eq(envelope.userId, userId)));
+      const assignments = importAssignments(converted.rows, mappings, notes);
       await tx.delete(run).where(eq(run.cardId, cardId));
       const runId = randomUUID();
       await tx.insert(run).values({ id: runId, cardId, balanceCents });
@@ -51,17 +57,24 @@ export async function loadRun(userId: string, cardId: string, csv: string, balan
   }
 }
 
+function ownedRunRows<T extends { envelopeId: string | null; categorySource: string | null }>(rows: T[], categoryIds: Set<string>): T[] {
+  return rows.map(row => row.envelopeId !== null && !categoryIds.has(row.envelopeId)
+    ? { ...row, envelopeId: null, categorySource: null }
+    : row);
+}
+
 export async function getCardsHome(userId: string) {
   return getDatabase().transaction(async (tx) => {
     await tx.execute(sql`set transaction isolation level repeatable read, read only`);
     const cards = (await tx.select({ id: card.id, name: card.name, format: card.format }).from(card).where(eq(card.userId, userId))).sort(compareNames);
     const runs = await tx.select(getTableColumns(run)).from(run).innerJoin(card, eq(run.cardId, card.id)).where(eq(card.userId, userId));
     const rows = await tx.select(getTableColumns(runRow)).from(runRow).innerJoin(run, eq(runRow.runId, run.id)).innerJoin(card, eq(run.cardId, card.id)).where(eq(card.userId, userId));
+    const categoryIds = new Set((await tx.select({ id: envelope.id }).from(envelope).where(eq(envelope.userId, userId))).map(item => item.id));
     return cards.map((selectedCard) => {
       const latest = runs.find((item) => item.cardId === selectedCard.id);
       if (!latest) return { ...selectedCard, run: null };
       const openRows = rows.filter((row) => row.runId === latest.id && row.open);
-      return { ...selectedCard, run: { ...latest, ...runState(latest, openRows) } };
+      return { ...selectedCard, run: { ...latest, ...runState(latest, ownedRunRows(openRows, categoryIds)) } };
     });
   });
 }
@@ -160,7 +173,8 @@ async function getCategoryRun(userId: string, cardId: string, picker = false) {
       };
       categories.sort((a, b) => order(a.id) - order(b.id));
     }
-    return { kind: "run", card: selectedCard, run: { ...latest, ...runState(latest, rows) }, rows, categories } as const;
+    const ownedRows = ownedRunRows(rows, new Set(byId.keys()));
+    return { kind: "run", card: selectedCard, run: { ...latest, ...runState(latest, ownedRows) }, rows: ownedRows, categories } as const;
   });
 }
 
@@ -272,7 +286,8 @@ export async function markRunDone(userId: string, cardId: string, expectedRunId:
       if (!latest) return { error: { kind: "not_found" } };
       if (typeof expectedRunId !== "string" || latest.id !== expectedRunId) return { error: { kind: "conflict" } };
       const rows = await tx.select().from(runRow).where(and(eq(runRow.runId, latest.id), eq(runRow.open, true)));
-      if (runState(latest, rows).step !== "Split ready") return { error: { kind: "conflict" } };
+      const categoryIds = new Set((await tx.select({ id: envelope.id }).from(envelope).where(eq(envelope.userId, userId))).map(item => item.id));
+      if (runState(latest, ownedRunRows(rows, categoryIds)).step !== "Split ready") return { error: { kind: "conflict" } };
       await tx.update(run).set({ doneAt: new Date() }).where(eq(run.id, latest.id));
       return { ok: true };
     });
