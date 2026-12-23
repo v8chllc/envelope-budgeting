@@ -3,6 +3,7 @@ import "server-only";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { getCategoryTargets } from "./target-operations-db";
 import { getBudgetTree } from "./budget-operations-db";
 import { getAccounts, getBalances, getBatches, getTags, getTransactions } from "./ledger-operations-db";
 
@@ -35,6 +36,10 @@ export function createReadMcpServer(userId: string) {
   server.registerTool("get_categories", {
     description: "Read the category tree, including folders.", inputSchema: z.strictObject({}), annotations,
   }, () => readResult(() => getBudgetTree(userId)));
+  server.registerTool("get_category_targets", {
+    description: "Read category target history and the effective target, resolved due date and expected progress as of a calendar date. Defaults to today in America/Chicago.",
+    inputSchema: z.strictObject({ envelopeId: z.string().optional(), asOf: date.optional() }), annotations,
+  }, ({ envelopeId, asOf }) => readResult(() => getCategoryTargets(userId, asOf, envelopeId)));
   server.registerTool("get_tags", {
     description: "Read budget tags.", inputSchema: z.strictObject({}), annotations,
   }, () => readResult(() => getTags(userId)));
