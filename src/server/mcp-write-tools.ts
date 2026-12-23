@@ -10,14 +10,14 @@ const id = z.string();
 const identified = z.strictObject({ id });
 const account = z.strictObject({
   name: z.string(),
-  kind: z.enum(["checking", "savings", "cash"]),
+  kind: z.string().describe("Supported values: checking, savings, cash."),
   tagId: id.nullable().optional(),
 });
 const tag = z.strictObject({ name: z.string() });
 const transaction = z.strictObject({
   accountId: id,
   otherAccountId: id.nullable().optional(),
-  kind: z.enum(["expense", "income", "transfer", "adjustment"]),
+  kind: z.string().describe("Supported values: expense, income, transfer, adjustment."),
   date: z.string(),
   payee: z.string(),
   amountCents: z.number(),
@@ -73,11 +73,11 @@ export function registerWriteTools(server: McpServer, userId: string, keyId: str
     annotations: { ...annotations, readOnlyHint: true, destructiveHint: false, idempotentHint: true },
   }, ({ accountId, bankBalanceCents }) => toolResult(async () => {
     if (!Number.isSafeInteger(bankBalanceCents)) return { error: "Enter a bank balance in whole cents." };
-    const account = (await ledger.getBalances(userId)).accounts.find((row) => row.accountId === accountId);
-    if (!account) return null;
-    const difference = Number(BigInt(account.clearedBalanceCents) - BigInt(bankBalanceCents));
+    const clearedBalanceCents = await ledger.getClearedAccountBalance(userId, accountId);
+    if (clearedBalanceCents === null) return null;
+    const difference = Number(BigInt(clearedBalanceCents) - BigInt(bankBalanceCents));
     if (!Number.isSafeInteger(difference)) return { error: "Calculated difference exceeds the supported whole-cent range." };
-    return { accountId, clearedBalanceCents: account.clearedBalanceCents, bankBalanceCents, differenceCents: difference };
+    return { accountId, clearedBalanceCents, bankBalanceCents, differenceCents: difference };
   }));
   server.registerTool("set_transaction_cleared", {
     description: "Set or unset the cleared status on one transaction without changing its other fields.",
@@ -86,11 +86,11 @@ export function registerWriteTools(server: McpServer, userId: string, keyId: str
   server.registerTool("add_transaction", {
     description: "Add an expense, income, transfer, or adjustment in whole cents.",
     inputSchema: transaction.extend({ source: z.string() }), annotations,
-  }, (input) => toolResult(() => ledger.addTransaction(userId, input, actor)));
+  }, (input) => toolResult(() => ledger.addTransaction(userId, input as ledger.TransactionInput, actor)));
   server.registerTool("edit_transaction", {
     description: "Edit one transaction. Supply its transaction fields; the source identity cannot be changed.",
     inputSchema: transaction.extend({ id }), annotations,
-  }, ({ id, ...input }) => toolResult(() => ledger.editTransaction(userId, id, input, actor)));
+  }, ({ id, ...input }) => toolResult(() => ledger.editTransaction(userId, id, input as ledger.TransactionEdit, actor)));
   server.registerTool("delete_transaction", {
     description: "Delete one transaction.",
     inputSchema: identified, annotations,
@@ -99,11 +99,11 @@ export function registerWriteTools(server: McpServer, userId: string, keyId: str
   server.registerTool("add_account", {
     description: "Create a checking, savings, or cash account.",
     inputSchema: account, annotations,
-  }, (input) => toolResult(() => ledger.addAccount(userId, input, actor)));
+  }, (input) => toolResult(() => ledger.addAccount(userId, input as ledger.AccountInput, actor)));
   server.registerTool("edit_account", {
     description: "Edit an account's settings.",
     inputSchema: account.extend({ id }), annotations,
-  }, ({ id, ...input }) => toolResult(() => ledger.editAccount(userId, id, input, actor)));
+  }, ({ id, ...input }) => toolResult(() => ledger.editAccount(userId, id, input as ledger.AccountInput, actor)));
   server.registerTool("delete_account", {
     description: "Delete an unused account.",
     inputSchema: identified, annotations,
