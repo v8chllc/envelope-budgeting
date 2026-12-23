@@ -263,7 +263,7 @@ async function findBatch(tx: LedgerWriteTransaction, userId: string, id: unknown
 
 class BalanceRangeError extends Error {}
 
-async function readLedger<T>(action: (tx: LedgerWriteTransaction) => Promise<T>): Promise<T> {
+export async function readLedger<T>(action: (tx: LedgerWriteTransaction) => Promise<T>): Promise<T> {
   try {
     return await getDatabase().transaction(async (tx) => {
       await tx.execute(sql`set transaction isolation level repeatable read, read only`);
@@ -613,79 +613,89 @@ export async function getClearedAccountBalance(userId: string, accountId: string
   });
 }
 
-export async function getBalances(userId: string) {
-  return readLedger(async (tx) => {
-    const accounts = (await tx.select().from(budgetAccount).where(eq(budgetAccount.userId, userId))).sort(compareNames);
-    const tags = (await tx.select().from(tag).where(eq(tag.userId, userId))).sort((a, b) =>
-      compareNames(a, b) || a.name.localeCompare(b.name, "en-US", { sensitivity: "variant" }) ||
-      (a.id < b.id ? -1 : a.id === b.id ? 0 : 1),
-    );
-    const categories = (await tx.select({ id: envelope.id, name: envelope.name }).from(envelope).where(eq(envelope.userId, userId))).sort(compareNames);
-    const links = await tx.select({ envelopeId: categoryTag.envelopeId, tagId: categoryTag.tagId })
-      .from(categoryTag).innerJoin(tag, eq(categoryTag.tagId, tag.id)).where(eq(tag.userId, userId));
-    const transactions = await tx.select().from(ledgerTransaction).where(eq(ledgerTransaction.userId, userId));
-    const lines = await tx.select({ envelopeId: transactionLine.envelopeId, amountCents: transactionLine.amountCents })
-      .from(transactionLine).innerJoin(ledgerTransaction, eq(transactionLine.transactionId, ledgerTransaction.id))
-      .where(eq(ledgerTransaction.userId, userId));
+export async function readBalanceDetails(tx: LedgerWriteTransaction, userId: string) {
+  const accounts = (await tx.select().from(budgetAccount).where(eq(budgetAccount.userId, userId))).sort(compareNames);
+  const tags = (await tx.select().from(tag).where(eq(tag.userId, userId))).sort((a, b) =>
+    compareNames(a, b) || a.name.localeCompare(b.name, "en-US", { sensitivity: "variant" }) ||
+    (a.id < b.id ? -1 : a.id === b.id ? 0 : 1),
+  );
+  const categories = (await tx.select({ id: envelope.id, name: envelope.name }).from(envelope).where(eq(envelope.userId, userId))).sort(compareNames);
+  const links = await tx.select({ envelopeId: categoryTag.envelopeId, tagId: categoryTag.tagId })
+    .from(categoryTag).innerJoin(tag, eq(categoryTag.tagId, tag.id)).where(eq(tag.userId, userId));
+  const transactions = await tx.select().from(ledgerTransaction).where(eq(ledgerTransaction.userId, userId));
+  const lines = await tx.select({ envelopeId: transactionLine.envelopeId, amountCents: transactionLine.amountCents })
+    .from(transactionLine).innerJoin(ledgerTransaction, eq(transactionLine.transactionId, ledgerTransaction.id))
+    .where(eq(ledgerTransaction.userId, userId));
 
-    const zero = BigInt(0);
-    const accountBalances = new Map(accounts.map((account) => [account.id, { balance: zero, cleared: zero }]));
-    for (const transaction of transactions) {
-      const amount = BigInt(transaction.amountCents);
-      const account = accountBalances.get(transaction.accountId);
-      if (account) {
-        account.balance += amount;
-        if (transaction.cleared) account.cleared += amount;
-      }
-      if (transaction.kind === "transfer" && transaction.otherAccountId !== null) {
-        const other = accountBalances.get(transaction.otherAccountId);
-        if (other) {
-          other.balance -= amount;
-          if (transaction.cleared) other.cleared -= amount;
-        }
+  const zero = BigInt(0);
+  const accountBalances = new Map(accounts.map((account) => [account.id, { balance: zero, cleared: zero }]));
+  for (const transaction of transactions) {
+    const amount = BigInt(transaction.amountCents);
+    const account = accountBalances.get(transaction.accountId);
+    if (account) {
+      account.balance += amount;
+      if (transaction.cleared) account.cleared += amount;
+    }
+    if (transaction.kind === "transfer" && transaction.otherAccountId !== null) {
+      const other = accountBalances.get(transaction.otherAccountId);
+      if (other) {
+        other.balance -= amount;
+        if (transaction.cleared) other.cleared -= amount;
       }
     }
+  }
 
-    const categoryBalances = new Map(categories.map((category) => [category.id, zero]));
-    for (const line of lines) {
-      if (line.envelopeId === null) continue;
-      const balance = categoryBalances.get(line.envelopeId);
-      if (balance !== undefined) categoryBalances.set(line.envelopeId, balance + BigInt(line.amountCents));
-    }
-    const availableByTag = new Map(tags.map((item) => [item.id, zero]));
-    let available = zero;
-    for (const account of accounts) {
-      const balance = accountBalances.get(account.id)!.balance;
-      available += balance;
-      if (account.tagId !== null && availableByTag.has(account.tagId)) {
-        availableByTag.set(account.tagId, availableByTag.get(account.tagId)! + balance);
-      }
-    }
-    for (const category of categories) {
-      const balance = categoryBalances.get(category.id)!;
-      available -= balance;
-      const linkedIds = new Set(links.filter((link) => link.envelopeId === category.id).map((link) => link.tagId));
-      const categoryTags = tags.filter((item) => linkedIds.has(item.id));
-      if (!categoryTags.length) continue;
-      const count = BigInt(categoryTags.length);
-      const share = balance / count;
-      const remainder = balance % count;
-      const extra = remainder < zero ? BigInt(-1) : remainder > zero ? BigInt(1) : zero;
-      const remainderCount = remainder < zero ? -remainder : remainder;
-      categoryTags.forEach((item, index) => {
-        const allocation = share + (BigInt(index) < remainderCount ? extra : zero);
-        availableByTag.set(item.id, availableByTag.get(item.id)! - allocation);
-      });
-    }
+  const categoryBalances = new Map(categories.map((category) => [category.id, zero]));
+  for (const line of lines) {
+    if (line.envelopeId === null) continue;
+    const balance = categoryBalances.get(line.envelopeId);
+    if (balance !== undefined) categoryBalances.set(line.envelopeId, balance + BigInt(line.amountCents));
+  }
+  const overall = { accountsCents: zero, envelopesCents: zero };
+  const byTag = new Map(tags.map((item) => [item.id, { accountsCents: zero, envelopesCents: zero }]));
+  const tagsByEnvelope = new Map<string, string[]>();
+  for (const account of accounts) {
+    const balance = accountBalances.get(account.id)!.balance;
+    overall.accountsCents += balance;
+    const totals = account.tagId !== null ? byTag.get(account.tagId) : undefined;
+    if (totals) totals.accountsCents += balance;
+  }
+  for (const category of categories) {
+    const balance = categoryBalances.get(category.id)!;
+    overall.envelopesCents += balance;
+    const linkedIds = new Set(links.filter((link) => link.envelopeId === category.id).map((link) => link.tagId));
+    const categoryTags = tags.filter((item) => linkedIds.has(item.id));
+    tagsByEnvelope.set(category.id, categoryTags.map((item) => item.id));
+    if (!categoryTags.length) continue;
+    const count = BigInt(categoryTags.length);
+    const share = balance / count;
+    const remainder = balance % count;
+    const extra = remainder < zero ? BigInt(-1) : remainder > zero ? BigInt(1) : zero;
+    const remainderCount = remainder < zero ? -remainder : remainder;
+    categoryTags.forEach((item, index) => {
+      const allocation = share + (BigInt(index) < remainderCount ? extra : zero);
+      byTag.get(item.id)!.envelopesCents += allocation;
+    });
+  }
 
-    return {
-      accounts: accounts.map((account) => {
-        const totals = accountBalances.get(account.id)!;
-        return { accountId: account.id, balanceCents: balanceCents(totals.balance), clearedBalanceCents: balanceCents(totals.cleared) };
-      }),
-      categories: categories.map((category) => ({ envelopeId: category.id, balanceCents: balanceCents(categoryBalances.get(category.id)!) })),
-      availableCents: balanceCents(available),
-      availableByTag: tags.map((item) => ({ tagId: item.id, availableCents: balanceCents(availableByTag.get(item.id)!) })),
-    };
+  const withAvailable = (totals: typeof overall) => ({
+    ...totals, availableCents: totals.accountsCents - totals.envelopesCents,
   });
+  const overallTotals = withAvailable(overall);
+  const tagTotals = tags.map((item) => ({ tagId: item.id, name: item.name, ...withAvailable(byTag.get(item.id)!) }));
+
+  const balances = {
+    accounts: accounts.map((account) => {
+      const totals = accountBalances.get(account.id)!;
+      return { accountId: account.id, balanceCents: balanceCents(totals.balance), clearedBalanceCents: balanceCents(totals.cleared) };
+    }),
+    categories: categories.map((category) => ({ envelopeId: category.id, balanceCents: balanceCents(categoryBalances.get(category.id)!) })),
+    availableCents: balanceCents(overallTotals.availableCents),
+    availableByTag: tagTotals.map((item) => ({ tagId: item.tagId, availableCents: balanceCents(item.availableCents) })),
+  };
+  return { balances, overall: overallTotals, tags: tagTotals, tagsByEnvelope };
+}
+
+export async function getBalances(userId: string) {
+  return readLedger(async (tx) => (await readBalanceDetails(tx, userId)).balances);
 }

@@ -5,6 +5,8 @@ import { localTestDatabaseUrl } from "../../tests/support/local-test-db";
 import * as schema from "../db/schema";
 import * as ledger from "./ledger-operations-db";
 import * as actions from "./ledger-operations";
+import { getBudgetView } from "./budget-view-db";
+import { setCategoryTarget } from "./target-operations-db";
 import { deleteCard, deleteEnvelope } from "./budget-operations-db";
 
 const state = vi.hoisted(() => ({ owner: null as string | null }));
@@ -414,6 +416,13 @@ it("calculates account, cleared, category and Available balances with signed mul
     ],
   };
   expect(await ledger.getBalances("a")).toEqual(expected);
+  const view = await getBudgetView("a", "2026-12-21");
+  expect(view.available).toEqual({ accountsCents: BigInt(1095), envelopesCents: BigInt(196), availableCents: BigInt(899), untaggedCategories: ["Untagged"] });
+  expect(view.tags).toEqual([
+    { tagId: alpha.id, name: "Alpha", accountsCents: BigInt(795), envelopesCents: BigInt(32), availableCents: BigInt(763), sharedCategories: expect.arrayContaining(["Food", "Negative"]) },
+    { tagId: middle.id, name: "Middle", accountsCents: BigInt(0), envelopesCents: BigInt(32), availableCents: BigInt(-32), sharedCategories: expect.arrayContaining(["Food", "Negative"]) },
+    { tagId: zulu.id, name: "Zulu", accountsCents: BigInt(200), envelopesCents: BigInt(32), availableCents: BigInt(168), sharedCategories: expect.arrayContaining(["Food", "Negative"]) },
+  ]);
   state.owner = "a";
   expect(await actions.getBalances()).toEqual(expected);
   // The tag on a transaction is independent of the account and category tags.
@@ -437,6 +446,12 @@ it("calculates signed allocation remainders separately and recomputes after tag 
   expect(await ledger.getBalances("a")).toMatchObject({
     availableCents: 0, availableByTag: [{ tagId: alpha.id, availableCents: -1 }, { tagId: beta.id, availableCents: 1 }],
   });
+  const view = await getBudgetView("a");
+  expect(view.tags).toMatchObject([
+    { tagId: alpha.id, accountsCents: BigInt(-3), envelopesCents: BigInt(-2), availableCents: BigInt(-1) },
+    { tagId: beta.id, accountsCents: BigInt(0), envelopesCents: BigInt(-1), availableCents: BigInt(1) },
+  ]);
+  expect(view.envelopes).toMatchObject([{ id: "category", balanceCents: -3, tagIds: [alpha.id, beta.id] }]);
   await ledger.editTransaction("a", id, { ...input, amountCents: 3, kind: "income", lines: [{ envelopeId: "category", amountCents: 3 }] });
   expect(await ledger.getBalances("a")).toMatchObject({
     availableCents: 0, availableByTag: [{ tagId: alpha.id, availableCents: 1 }, { tagId: beta.id, availableCents: -1 }],
@@ -450,6 +465,19 @@ it("calculates signed allocation remainders separately and recomputes after tag 
     accounts: [{ accountId: account.id, balanceCents: 0, clearedBalanceCents: 0 }],
     availableCents: 0, availableByTag: [{ tagId: beta.id, availableCents: 0 }, { tagId: alpha.id, availableCents: 0 }],
   });
+  await pool.query("insert into envelope (id, user_id, name) values ('untagged', 'a', 'Untagged')");
+  await addTransaction(sample(account.id, {
+    amountCents: 15, lines: [
+      { envelopeId: "category", amountCents: 3 }, { envelopeId: "untagged", amountCents: 7 }, { envelopeId: null, amountCents: 5 },
+    ],
+  }));
+  const withUntagged = await getBudgetView("a");
+  expect(withUntagged.available).toEqual({ accountsCents: BigInt(15), envelopesCents: BigInt(10), availableCents: BigInt(5), untaggedCategories: ["Untagged"] });
+  expect(withUntagged.tags).toMatchObject([
+    { tagId: beta.id, accountsCents: BigInt(0), envelopesCents: BigInt(2), availableCents: BigInt(-2), sharedCategories: ["Food"] },
+    { tagId: alpha.id, accountsCents: BigInt(15), envelopesCents: BigInt(1), availableCents: BigInt(14), sharedCategories: ["Food"] },
+  ]);
+
 });
 
 it("balances ignore the other user's ledger, tag links and accounts", async () => {
@@ -473,6 +501,12 @@ it("balances ignore the other user's ledger, tag links and accounts", async () =
     categories: [{ envelopeId: "category-b", balanceCents: 999 }], availableCents: 0,
     availableByTag: [{ tagId: b.tag.id, availableCents: 0 }],
   });
+  await setCategoryTarget("a", { kind: "user", id: "a" }, { envelopeId: "category", effectiveDate: "2026-12-01", amountCents: 100, cadence: "monthly", dueDate: "2026-12-31" });
+  await setCategoryTarget("b", { kind: "user", id: "b" }, { envelopeId: "category-b", effectiveDate: "2026-12-01", amountCents: 999, cadence: "monthly", dueDate: "2026-12-31" });
+  const view = await getBudgetView("a", "2026-12-21");
+  expect(view.envelopes).toMatchObject([{ id: "category", balanceCents: 25, tagIds: [a.tag.id], target: { amountCents: 100, progress: { expectedCents: 68 } } }]);
+  expect(view.tags.map((item) => item.tagId)).toEqual([a.tag.id]);
+  expect(view.available.availableCents).toBe(BigInt(75));
   await unchanged(() => actions.getBalances(), null);
 });
 
