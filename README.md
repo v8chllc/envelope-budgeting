@@ -349,14 +349,14 @@ Use the local setup and synthetic allowlisted address above. Migrate the local
 schema, start `mise exec -- pnpm dev`, and sign in through Mailpit. Never use
 real exports, account data or production services for inspection.
 
-1. With no cards, open `/`: it shows **No cards yet**, the explanatory copy and
+1. With no cards, open `/cards`: it shows **No cards yet**, the explanatory copy and
    **Add a card** linking to Settings. Add `Example Amex` and `Example Chase`
    with their corresponding formats in `/settings/cards`.
-2. Return to `/`. Both cards show **Upload**, four em dashes and **Upload
+2. Return to `/cards`. Both cards show **Upload**, four em dashes and **Upload
    export**. Choose the Amex card's action. Its route is
    `/cards/<card id>/upload`; the Card selector navigates between the two cards.
 3. Before choosing a file, check the stepper, balance label, empty drop zone,
-   disabled **Load rows**, footnote and **Cancel** link to `/`.
+   disabled **Load rows**, footnote and **Cancel** link to `/cards`.
 4. Enter `1,820.35` and click the drop zone to choose the committed synthetic
    export `tests/fixtures/amex-platinum.csv`. Check the file name, six-row count,
    first-five-row preview, Debit/Credit signs and **Load 6 rows**. The sixth
@@ -375,7 +375,7 @@ real exports, account data or production services for inspection.
    balance. It replaces that card's latest run without retaining history.
    On the Chase upload page, use `tests/fixtures/chase.csv` and balance `-12.50`
    to inspect the negative balance/difference and reversed issuer signs.
-8. Compare `/` and the Upload states with Figma frames **1 Cards**, **1a Cards:
+8. Compare `/cards` and the Upload states with Figma frames **1 Cards**, **1a Cards:
    no cards yet**, **2 Upload**, **2a Upload: no file yet**, **2b Upload: columns
    don’t match** and **2c Upload: empty file**. Cards at Reconcile offer **Continue** to Reconcile;
    Categorize offers **Continue** to Categorize, and both steps also offer
