@@ -71,6 +71,13 @@
       "when": 1798044221644,
       "tag": "0009_jittery_warbird",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798053225623,
+      "tag": "0010_cooing_blonde_phantom",
+      "breakpoints": true
     }
   ]
 }
