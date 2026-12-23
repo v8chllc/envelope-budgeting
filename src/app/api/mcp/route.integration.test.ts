@@ -453,3 +453,44 @@ it("rolls back import saves on audit failure without exposing credentials or dat
     await client.close();
   }
 });
+
+it("reimports a deleted legacy source without counting an explicitly matched sibling", async () => {
+  await database.insert(schema.ledgerTransaction).values({
+    id: "legacy-b", userId: "a", batchId: "batch-a", accountId: "bank-a", kind: "expense", date: importedRow.date, payee: importedRow.payee, source: importedRow.source, amountCents: importedRow.amountCents, sourceId: "B",
+  });
+  const client = await connect(await requiredKey("a"));
+  try {
+    const preview = await data(client, "preview_import", { rows: [{ ...importedRow, sourceId: "A" }, { ...importedRow, sourceId: "B" }] });
+    expect(preview.rows.map((row: { status: string }) => row.status)).toEqual(["added", "skipped"]);
+    expect((await data(client, "save_import", { previewId: preview.previewId })).transactionIds).toHaveLength(1);
+  } finally { await client.close(); }
+});
+
+it("classifies malformed references individually and preserves ledger refusal messages", async () => {
+  const client = await connect(await requiredKey("a"));
+  try {
+    const malformed = [
+      { ...importedRow, accountId: "bad\0id" },
+      { ...importedRow, tagId: "bad\0id" },
+      { ...importedRow, kind: "transfer", otherAccountId: "bad\0id", lines: [] },
+      { ...importedRow, lines: [{ envelopeId: "bad\0id", amountCents: -400 }] },
+    ];
+    const preview = await data(client, "preview_import", { rows: [...malformed, importedRow] });
+    expect(preview.rows.map((row: { status: string }) => row.status)).toEqual(["refused", "refused", "refused", "refused", "added"]);
+    await refused(client, "add_account", { name: "Example", kind: "invalid" }, "Choose an account kind.");
+    await refused(client, "add_transaction", { ...importedRow, kind: "invalid" }, "Choose a transaction kind.");
+  } finally { await client.close(); }
+});
+
+it("refuses cleared changes to foreign category lines and ignores unrelated balance overflow", async () => {
+  await pool.query('UPDATE transaction_line SET envelope_id = $1 WHERE transaction_id = $2 AND position = 0', ["travel", "split"]);
+  await database.insert(schema.ledgerTransaction).values([
+    { id: "large-1", userId: "a", accountId: "cash-a", date: "2026-12-01", kind: "income", amountCents: Number.MAX_SAFE_INTEGER, payee: "Example", source: "manual", cleared: true },
+    { id: "large-2", userId: "a", accountId: "cash-a", date: "2026-12-01", kind: "income", amountCents: 1, payee: "Example", source: "manual", cleared: true },
+  ]);
+  const client = await connect(await requiredKey("a"));
+  try {
+    await refused(client, "set_transaction_cleared", { id: "split", cleared: true }, "Record not found.");
+    expect(await data(client, "check_balance", { accountId: "bank-a", bankBalanceCents: 0 })).toMatchObject({ clearedBalanceCents: 0, differenceCents: 0 });
+  } finally { await client.close(); }
+});

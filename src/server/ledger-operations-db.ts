@@ -31,13 +31,13 @@ async function settingsWrite(action: (tx: LedgerWriteTransaction) => Promise<Res
 }
 
 async function findAccount(tx: LedgerWriteTransaction, userId: string, id: unknown) {
-  if (typeof id !== "string") return undefined;
+  if (!validText(id)) return undefined;
   const [row] = await tx.select().from(budgetAccount).where(and(eq(budgetAccount.id, id), eq(budgetAccount.userId, userId)));
   return row;
 }
 
 async function findTag(tx: LedgerWriteTransaction, userId: string, id: unknown) {
-  if (typeof id !== "string") return undefined;
+  if (!validText(id)) return undefined;
   const [row] = await tx.select().from(tag).where(and(eq(tag.id, id), eq(tag.userId, userId)));
   return row;
 }
@@ -336,7 +336,7 @@ async function prepareTransaction(tx: LedgerWriteTransaction, userId: string, in
     for (const line of input.lines) {
       if (!line || !Number.isSafeInteger(line.amountCents)) return { error: "Enter line amounts in whole cents." };
       if (line.envelopeId !== null) {
-        if (typeof line.envelopeId !== "string") return { error: "Choose a valid category." };
+        if (!validText(line.envelopeId)) return { error: "Choose a valid category." };
         const [category] = await tx.select({ id: envelope.id }).from(envelope).where(and(eq(envelope.id, line.envelopeId), requireOwnedCategories ? eq(envelope.userId, userId) : undefined));
         if (!category) return requireOwnedCategories ? null : { error: "Choose a valid category." };
       }
@@ -427,7 +427,7 @@ export async function setTransactionCleared(userId: string, id: string, cleared:
     const row = await findTransaction(tx, userId, id);
     if (!row) return null;
     const before = await withLines(tx, row);
-    const prepared = await prepareTransaction(tx, userId, { ...before, cleared }, row);
+    const prepared = await prepareTransaction(tx, userId, { ...before, cleared }, row, actor.kind === "mcp");
     if (!prepared || "error" in prepared) return prepared;
     return applyTransactionEdit(tx, userId, actor, before, prepared.value);
   });
@@ -495,9 +495,14 @@ export async function previewImport(userId: string, inputs: unknown[]): Promise<
       const stored = await tx.select().from(ledgerTransaction).where(eq(ledgerTransaction.userId, userId));
       const sources = new Set(stored.map(sourceIdentity).filter((id) => id !== null));
       const fingerprints = new Set(stored.map((row) => row.importFingerprint).filter((id) => id !== null));
+      const inputSources = new Set(inputs.flatMap((input) => {
+        if (!input || typeof input !== "object") return [];
+        const row = input as LedgerRow;
+        return typeof row.accountId === "string" && typeof row.source === "string" && typeof row.sourceId === "string" ? [sourceIdentity(row)] : [];
+      }));
       const legacyCounts = new Map<string, number>();
       for (const row of stored) {
-        if (row.batchId && !row.importFingerprint) {
+        if (row.batchId && !row.importFingerprint && !inputSources.has(sourceIdentity(row))) {
           const base = fingerprintBase(row);
           legacyCounts.set(base, (legacyCounts.get(base) ?? 0) + 1);
         }
@@ -506,6 +511,7 @@ export async function previewImport(userId: string, inputs: unknown[]): Promise<
       const rows: PreviewRow[] = [];
       const accepted: Prepared[] = [];
       const occurrences = new Map<string, number>();
+      const legacyOccurrences = new Map<string, number>();
       for (const input of inputs) {
         const candidate = input as TransactionInput | null;
         // Count occurrences from the export order even when a row's other
@@ -519,7 +525,10 @@ export async function previewImport(userId: string, inputs: unknown[]): Promise<
           const ordinal = (occurrences.get(base) ?? 0) + 1;
           occurrences.set(base, ordinal);
           hash = fingerprint(base, ordinal);
-          duplicateFingerprint = fingerprints.has(hash) || ordinal <= (legacyCounts.get(base) ?? 0);
+          const identity = typeof candidate.source === "string" && typeof candidate.sourceId === "string" ? sourceIdentity({ accountId: candidate.accountId, source: candidate.source, sourceId: candidate.sourceId }) : null;
+          const legacyOrdinal = (legacyOccurrences.get(base) ?? 0) + (identity && sources.has(identity) ? 0 : 1);
+          legacyOccurrences.set(base, legacyOrdinal);
+          duplicateFingerprint = fingerprints.has(hash) || (!(identity && sources.has(identity)) && legacyOrdinal <= (legacyCounts.get(base) ?? 0));
         }
         const prepared = await prepareTransaction(tx, userId, input as TransactionInput, undefined, true);
         if (!prepared || "error" in prepared) {
@@ -589,6 +598,19 @@ function balanceCents(value: bigint): number {
   const cents = Number(value);
   if (!Number.isSafeInteger(cents)) throw new BalanceRangeError("Calculated balance exceeds the supported whole-cent range.");
   return cents;
+}
+
+export async function getClearedAccountBalance(userId: string, accountId: string) {
+  return readLedger(async (tx) => {
+    if (!await findAccount(tx, userId, accountId)) return null;
+    const transactions = await tx.select().from(ledgerTransaction).where(and(eq(ledgerTransaction.userId, userId), eq(ledgerTransaction.cleared, true), or(eq(ledgerTransaction.accountId, accountId), eq(ledgerTransaction.otherAccountId, accountId))));
+    let total = BigInt(0);
+    for (const row of transactions) {
+      if (row.accountId === accountId) total += BigInt(row.amountCents);
+      if (row.kind === "transfer" && row.otherAccountId === accountId) total -= BigInt(row.amountCents);
+    }
+    return balanceCents(total);
+  });
 }
 
 export async function getBalances(userId: string) {
