@@ -35,35 +35,35 @@ export async function seedDemo({ withoutKey = false }: { withoutKey?: boolean } 
   for (const name of ["Food", "Home"]) {
     requireSuccess(await addFolder(userId, { name, parentFolderId: null }));
   }
-  const { folders } = await getBudgetTree();
+  const { folders } = await getBudgetTree(userId);
   const foodId = folders.find((folder) => folder.name === "Food")!.id;
   const homeId = folders.find((folder) => folder.name === "Home")!.id;
   requireSuccess(await addEnvelope(userId, { name: "Groceries", folderId: foodId }));
   requireSuccess(await addEnvelope(userId, { name: "Dining", folderId: foodId }));
   requireSuccess(await addEnvelope(userId, { name: "Supplies", folderId: homeId }));
   requireSuccess(await addEnvelope(userId, { name: "Travel", folderId: null }));
-  const { envelopes } = await getBudgetTree();
+  const { envelopes } = await getBudgetTree(userId);
   const groceries = envelopes.find((category) => category.name === "Groceries")!.id;
   const dining = envelopes.find((category) => category.name === "Dining")!.id;
 
   for (const name of ["Demo Upload", "Demo Reconcile", "Demo Categorize", "Demo Done"]) {
     requireSuccess(await addCard(userId, { name, format: "amex" }));
   }
-  const cards = await getCards();
+  const cards = await getCards(userId);
   const csv = "Date,Description,Amount\n11/01/2026,Example Market,25.00\n11/02/2026,Example Cafe,15.00";
   for (const name of ["Demo Reconcile", "Demo Categorize", "Demo Done"]) {
     const card = cards.find((item) => item.name === name)!;
-    requireSuccess(await loadRun(card.id, csv, 4000));
+    requireSuccess(await loadRun(userId, card.id, csv, 4000));
     if (name === "Demo Reconcile") continue;
-    const snapshot = await getReconcile(card.id);
+    const snapshot = await getReconcile(userId, card.id);
     if (snapshot.kind !== "run") throw new Error("Missing demo run.");
     for (const row of snapshot.rows) {
-      requireSuccess(await setRowOpen(card.id, row.id, true));
+      requireSuccess(await setRowOpen(userId, card.id, row.id, true));
       if (name === "Demo Done") {
         requireSuccess(await setRowEnvelope(userId, card.id, row.id, row.description === "Example Market" ? groceries : dining, true));
       }
     }
-    if (name === "Demo Done") requireSuccess(await markRunDone(card.id, snapshot.run.id));
+    if (name === "Demo Done") requireSuccess(await markRunDone(userId, card.id, snapshot.run.id));
   }
   requireSuccess(await addNote(userId, { text: "Example Market", amount: "25.00", date: "2026-11-01", envelopeId: groceries }));
   requireSuccess(await addNote(userId, { text: "Example Cafe", amount: "15.00", date: "2026-11-02", envelopeId: dining }));

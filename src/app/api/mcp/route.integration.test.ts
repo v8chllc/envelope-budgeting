@@ -159,8 +159,8 @@ it("preserves the six original read tools through the SDK client, matching exist
       expect(await data(client, "get_tags")).toEqual(json(await ledger.getTags(owner)));
       expect(await data(client, "get_batches")).toEqual(json(await ledger.getBatches(owner)));
       expect(await data(client, "get_transactions")).toEqual(json(await ledger.getTransactions(owner)));
-      // D-1: these operations retain the application's current category semantics.
-      expect(await data(client, "get_categories")).toEqual(json(await getBudgetTree()));
+      // D-1: these operations retain the authenticated owner's category semantics.
+      expect(await data(client, "get_categories")).toEqual(json(await getBudgetTree(owner)));
       expect(await data(client, "get_balances")).toEqual(json(await ledger.getBalances(owner)));
     }
     const forbiddenOwner = await clientA.callTool({ name: "get_accounts", arguments: { userId: "b" } });

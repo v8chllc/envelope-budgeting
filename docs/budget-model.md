@@ -39,7 +39,7 @@ are listed alphabetically, case-insensitively.
 
 The `folder`, `envelope`, `card`, `payee_mapping` and `transaction_note`
 tables require a `user_id` referencing the auth user with deletion restricted.
-Runs and run rows belong to their card's user. Writes take ownership from the
+Runs and run rows belong to their card's user. Reads and mutations are limited to the owner's records; edits preserve ownership. Inserts take ownership from the
 session, the authenticated MCP key or the explicit seed owner. The migration backfills remaining ownerless rows when exactly one user
 exists, otherwise refusing to migrate while ownerless rows remain. Every
 Settings page and server operation validates the session and current allowlist
@@ -173,10 +173,7 @@ use the same transaction and logging rules.
 
 Account, tag, transaction and batch reads, writes, balance calculations and
 log reads are scoped to that owner. References to another user's new records
-are treated as missing and no write is made. Existing categories and cards retain their current lookup contract for
-application callers pending the separate owner-scoping change. MCP writes
-require referenced categories and cards to belong to the key owner. Tag links and ledger contributions to category balances are restricted
-to the caller's owner.
+are treated as missing and no write is made. Category and card references, tag links and category balances are restricted to the caller's owner.
 
 The demo seed truncates budget and ledger tables together, including the
 change log and stored import previews, then loads synthetic card runs, accounts, tags, card defaults,
@@ -188,8 +185,7 @@ only the loopback demo development and test databases.
 The stateless `/api/mcp` endpoint authenticates the current Bearer key. It
 takes the owner and audit actor from that authentication, never from tool
 arguments. Revoked keys and keys whose owners are no longer allowlisted
-are refused. Read tools retain the application's existing category and
-balance read semantics. Writes use the same validated ledger operations as
+are refused. Read tools, including categories and balances, return only the key owner's data. Writes use the same validated ledger operations as
 the application, restricted to the key owner's records. Foreign and
 ownerless category or card references are treated as not found on writes.
 Ledger mutations and their change-log records commit together under the

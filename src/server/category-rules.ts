@@ -6,13 +6,15 @@ import type { Result, MappingInput, NoteInput } from "./category-rules-db";
 import { getSettingsSession } from "./session";
 
 export async function getMappings() {
-  if (!await getSettingsSession()) return null;
-  return operations.getMappings();
+  const session = await getSettingsSession();
+  if (!session) return null;
+  return operations.getMappings(session.user.id);
 }
 
 export async function getNotes() {
-  if (!await getSettingsSession()) return null;
-  return operations.getNotes();
+  const session = await getSettingsSession();
+  if (!session) return null;
+  return operations.getNotes(session.user.id);
 }
 
 export async function editMapping(id: string, input: MappingInput): Promise<Result> {
@@ -22,8 +24,9 @@ export async function editMapping(id: string, input: MappingInput): Promise<Resu
 }
 
 export async function deleteMapping(id: string): Promise<Result> {
-  if (!await getSettingsSession()) return null;
-  return operations.deleteMapping(id);
+  const session = await getSettingsSession();
+  if (!session) return null;
+  return operations.deleteMapping(session.user.id, id);
 }
 
 export async function addNote(input: NoteInput): Promise<Result> {
@@ -39,6 +42,7 @@ export async function editNote(id: string, input: NoteInput): Promise<Result> {
 }
 
 export async function deleteNote(id: string): Promise<Result> {
-  if (!await getSettingsSession()) return null;
-  return operations.deleteNote(id);
+  const session = await getSettingsSession();
+  if (!session) return null;
+  return operations.deleteNote(session.user.id, id);
 }

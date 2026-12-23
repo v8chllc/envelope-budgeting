@@ -6,13 +6,15 @@ import type { Result, FolderInput, EnvelopeInput, CardInput } from "./budget-ope
 import { getSettingsSession } from "./session";
 
 export async function getBudgetTree() {
-  if (!await getSettingsSession()) return null;
-  return operations.getBudgetTree();
+  const session = await getSettingsSession();
+  if (!session) return null;
+  return operations.getBudgetTree(session.user.id);
 }
 
 export async function getCards() {
-  if (!await getSettingsSession()) return null;
-  return operations.getCards();
+  const session = await getSettingsSession();
+  if (!session) return null;
+  return operations.getCards(session.user.id);
 }
 
 export async function addFolder(input: FolderInput): Promise<Result> {
@@ -28,8 +30,9 @@ export async function editFolder(id: string, input: FolderInput): Promise<Result
 }
 
 export async function deleteFolder(id: string): Promise<Result> {
-  if (!await getSettingsSession()) return null;
-  return operations.deleteFolder(id);
+  const session = await getSettingsSession();
+  if (!session) return null;
+  return operations.deleteFolder(session.user.id, id);
 }
 
 export async function addEnvelope(input: EnvelopeInput): Promise<Result> {

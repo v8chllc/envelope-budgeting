@@ -1,6 +1,6 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { budgetAccount, card, categoryTag, envelope, folder, payeeMapping, runRow, tag, transactionLine, transactionNote } from "../db/budget-schema";
 import { normalizeName } from "../lib/budget-name";
 import { compareNames, isFolderWithin } from "../lib/budget-tree";
@@ -27,8 +27,8 @@ function databaseCode(error: unknown): string | undefined {
 function validParent(value: unknown): value is string | null {
   return value === null || typeof value === "string";
 }
-async function parentExists(tx: Transaction, id: string | null): Promise<boolean> {
-  return id === null || (await tx.select({ id: folder.id }).from(folder).where(eq(folder.id, id))).length > 0;
+async function parentExists(tx: Transaction, userId: string, id: string | null): Promise<boolean> {
+  return id === null || (await tx.select({ id: folder.id }).from(folder).where(and(eq(folder.id, id), eq(folder.userId, userId)))).length > 0;
 }
 async function mutate(kind: keyof typeof duplicate, action: (tx: Transaction) => Promise<Result>): Promise<Result> {
   try {
@@ -48,31 +48,31 @@ async function mutate(kind: keyof typeof duplicate, action: (tx: Transaction) =>
   }
 }
 
-export async function getBudgetTree() {
+export async function getBudgetTree(userId: string) {
   return getDatabase().transaction(async (tx) => {
     // One snapshot keeps envelopes and their folder ancestry consistent.
     await tx.execute(sql`set transaction isolation level repeatable read, read only`);
     return {
-      folders: await tx.select({ id: folder.id, name: folder.name, parentFolderId: folder.parentFolderId }).from(folder),
-      envelopes: await tx.select({ id: envelope.id, name: envelope.name, folderId: envelope.folderId }).from(envelope),
+      folders: await tx.select({ id: folder.id, name: folder.name, parentFolderId: folder.parentFolderId }).from(folder).where(eq(folder.userId, userId)),
+      envelopes: await tx.select({ id: envelope.id, name: envelope.name, folderId: envelope.folderId }).from(envelope).where(eq(envelope.userId, userId)),
     };
   });
 }
-export async function getCards() {
-  return (await getDatabase().select({ id: card.id, name: card.name, format: card.format }).from(card)).sort(compareNames);
+export async function getCards(userId: string) {
+  return (await getDatabase().select({ id: card.id, name: card.name, format: card.format }).from(card).where(eq(card.userId, userId))).sort(compareNames);
 }
 
 async function writeFolder(userId: string, input: FolderInput, mode: "add" | "edit", id?: string): Promise<Result> {
   return mutate("folder", async (tx) => {
     const normalized = normalizeName(input?.name);
     if ("error" in normalized) return normalized;
-    if (!validParent(input?.parentFolderId) || !await parentExists(tx, input.parentFolderId)) return null;
+    if (!validParent(input?.parentFolderId) || !await parentExists(tx, userId, input.parentFolderId)) return null;
     if (mode === "edit") {
       if (typeof id !== "string") return null;
-      const folders = await tx.select().from(folder);
+      const folders = await tx.select().from(folder).where(eq(folder.userId, userId));
       if (!folders.some((row) => row.id === id)) return null;
       if (isFolderWithin(input.parentFolderId, id, folders)) return { error: "A folder can't move into itself or a folder inside it." };
-      await tx.update(folder).set({ userId, name: normalized.name, parentFolderId: input.parentFolderId }).where(eq(folder.id, id));
+      await tx.update(folder).set({ name: normalized.name, parentFolderId: input.parentFolderId }).where(and(eq(folder.id, id), eq(folder.userId, userId)));
     } else {
       await tx.insert(folder).values({ id: randomUUID(), userId, name: normalized.name, parentFolderId: input.parentFolderId });
     }
@@ -81,10 +81,10 @@ async function writeFolder(userId: string, input: FolderInput, mode: "add" | "ed
 }
 export async function addFolder(userId: string, input: FolderInput): Promise<Result> { return writeFolder(userId, input, "add"); }
 export async function editFolder(userId: string, id: string, input: FolderInput): Promise<Result> { return writeFolder(userId, input, "edit", id); }
-export async function deleteFolder(id: string): Promise<Result> {
+export async function deleteFolder(userId: string, id: string): Promise<Result> {
   return mutate("folder", async (tx) => {
     if (typeof id !== "string") return null;
-    const deleted = await tx.delete(folder).where(eq(folder.id, id)).returning({ id: folder.id });
+    const deleted = await tx.delete(folder).where(and(eq(folder.id, id), eq(folder.userId, userId))).returning({ id: folder.id });
     return deleted.length ? { ok: true } : null;
   });
 }
@@ -93,10 +93,10 @@ async function writeEnvelope(userId: string, input: EnvelopeInput, mode: "add" |
   return mutate("envelope", async (tx) => {
     const normalized = normalizeName(input?.name);
     if ("error" in normalized) return normalized;
-    if (!validParent(input?.folderId) || !await parentExists(tx, input.folderId)) return null;
+    if (!validParent(input?.folderId) || !await parentExists(tx, userId, input.folderId)) return null;
     if (mode === "edit") {
       if (typeof id !== "string") return null;
-      const changed = await tx.update(envelope).set({ userId, name: normalized.name, folderId: input.folderId }).where(eq(envelope.id, id)).returning({ id: envelope.id });
+      const changed = await tx.update(envelope).set({ name: normalized.name, folderId: input.folderId }).where(and(eq(envelope.id, id), eq(envelope.userId, userId))).returning({ id: envelope.id });
       if (!changed.length) return null;
     } else {
       await tx.insert(envelope).values({ id: randomUUID(), userId, name: normalized.name, folderId: input.folderId });
@@ -109,6 +109,7 @@ export async function editEnvelope(userId: string, id: string, input: EnvelopeIn
 export async function deleteEnvelope(userId: string, id: string, actor: LedgerActor = { kind: "user", id: userId }): Promise<Result> {
   return mutate("envelope", async (tx) => {
     if (typeof id !== "string") return null;
+    if (!(await tx.select({ id: envelope.id }).from(envelope).where(and(eq(envelope.id, id), eq(envelope.userId, userId)))).length) return null;
     if ((await tx.select({ id: transactionLine.transactionId }).from(transactionLine).where(eq(transactionLine.envelopeId, id)).limit(1)).length) {
       return { error: "This category is used by a transaction and can't be deleted." };
     }
@@ -129,7 +130,7 @@ export async function deleteEnvelope(userId: string, id: string, actor: LedgerAc
         entity: "category_tag", entityId: JSON.stringify([id, link.tagId]), before: link, after: null,
       });
     }
-    const deleted = await tx.delete(envelope).where(eq(envelope.id, id)).returning({ id: envelope.id });
+    const deleted = await tx.delete(envelope).where(and(eq(envelope.id, id), eq(envelope.userId, userId))).returning({ id: envelope.id });
     return deleted.length ? { ok: true } : null;
   });
 }
@@ -141,7 +142,7 @@ async function writeCard(userId: string, input: CardInput, mode: "add" | "edit",
     if (input?.format !== "amex" && input?.format !== "chase") return null;
     if (mode === "edit") {
       if (typeof id !== "string") return null;
-      const changed = await tx.update(card).set({ userId, name: normalized.name, format: input.format }).where(eq(card.id, id)).returning({ id: card.id });
+      const changed = await tx.update(card).set({ name: normalized.name, format: input.format }).where(and(eq(card.id, id), eq(card.userId, userId))).returning({ id: card.id });
       if (!changed.length) return null;
     } else {
       await tx.insert(card).values({ id: randomUUID(), userId, name: normalized.name, format: input.format });
@@ -154,7 +155,7 @@ export async function editCard(userId: string, id: string, input: CardInput): Pr
 export async function deleteCard(userId: string, id: string, actor: LedgerActor = { kind: "user", id: userId }): Promise<Result> {
   return mutate("card", async (tx) => {
     if (typeof id !== "string") return null;
-    const [deleted] = await tx.delete(card).where(eq(card.id, id)).returning();
+    const [deleted] = await tx.delete(card).where(and(eq(card.id, id), eq(card.userId, userId))).returning();
     if (!deleted) return null;
     if (deleted.defaultAccountId || deleted.defaultTagId) {
       const [account] = deleted.defaultAccountId ? await tx.select().from(budgetAccount).where(eq(budgetAccount.id, deleted.defaultAccountId)) : [];

@@ -131,6 +131,7 @@ it("removes unused category links and card defaults on legacy deletion, refusing
 it("scopes accounts, tags, links and default references to the caller", async () => {
   const a = await seed("a");
   const b = await seed("b");
+  await pool.query("update envelope set user_id = 'b' where id = 'category'; update card set user_id = 'b' where id = 'card'");
   await ledger.setCategoryTag("b", "category", b.tag.id, true);
   await ledger.setCardDefaults("b", "card", { accountId: b.account.id, tagId: b.tag.id });
   expect(await ledger.getAccounts("a")).toEqual([a.account]);
@@ -345,7 +346,8 @@ it("scopes transaction/batch reads and writes, transfer references and logs", as
   const a = await seed("a");
   const b = await seed("b");
   const own = await addBatch([sample(a.account.id)], "a");
-  const other = await addBatch([sample(b.account.id)], "b");
+  await pool.query("insert into envelope (id, name, user_id) values ('category-b', 'Food', 'b')");
+  const other = await addBatch([sample(b.account.id, { lines: [{ envelopeId: "category-b", amountCents: 100 }] })], "b");
   const [id] = other.transactionIds;
   expect(await ledger.getTransactions("a")).toMatchObject([{ id: own.transactionIds[0], userId: "a" }]);
   expect(await ledger.getBatches("a")).toMatchObject([{ id: own.batchId, userId: "a" }]);
@@ -454,7 +456,8 @@ it("balances ignore the other user's ledger, tag links and accounts", async () =
   const a = await seed("a");
   const b = await seed("b");
   await ledger.setCategoryTag("a", "category", a.tag.id, true);
-  await ledger.setCategoryTag("b", "category", b.tag.id, true);
+  await pool.query("insert into envelope (id, name, user_id) values ('category-b', 'Food', 'b')");
+  await ledger.setCategoryTag("b", "category-b", b.tag.id, true);
   await addTransaction(sample(a.account.id, { amountCents: 100, lines: [{ envelopeId: "category", amountCents: 25 }, { envelopeId: null, amountCents: 75 }] }), "a");
   const before = await ledger.getBalances("a");
   expect(before).toEqual({
@@ -463,11 +466,11 @@ it("balances ignore the other user's ledger, tag links and accounts", async () =
     availableCents: 75,
     availableByTag: [{ tagId: a.tag.id, availableCents: 75 }],
   });
-  await addBatch([sample(b.account.id, { amountCents: 999, cleared: true, lines: [{ envelopeId: "category", amountCents: 999 }] })], "b");
+  await addBatch([sample(b.account.id, { amountCents: 999, cleared: true, lines: [{ envelopeId: "category-b", amountCents: 999 }] })], "b");
   expect(await ledger.getBalances("a")).toEqual(before);
   expect(await ledger.getBalances("b")).toEqual({
     accounts: [{ accountId: b.account.id, balanceCents: 999, clearedBalanceCents: 999 }],
-    categories: [{ envelopeId: "category", balanceCents: 999 }], availableCents: 0,
+    categories: [{ envelopeId: "category-b", balanceCents: 999 }], availableCents: 0,
     availableByTag: [{ tagId: b.tag.id, availableCents: 0 }],
   });
   await unchanged(() => actions.getBalances(), null);

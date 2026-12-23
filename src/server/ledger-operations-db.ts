@@ -52,12 +52,14 @@ export async function getTags(userId: string) {
 
 export async function getCategoryTags(userId: string) {
   return readLedger(async (tx) => tx.select({ envelopeId: categoryTag.envelopeId, tagId: categoryTag.tagId })
-    .from(categoryTag).innerJoin(tag, eq(categoryTag.tagId, tag.id)).where(eq(tag.userId, userId)));
+    .from(categoryTag).innerJoin(tag, eq(categoryTag.tagId, tag.id))
+    .innerJoin(envelope, eq(categoryTag.envelopeId, envelope.id))
+    .where(and(eq(tag.userId, userId), eq(envelope.userId, userId))));
 }
 
 export async function getCardDefaults(userId: string, id: string): Promise<CardDefaults | null> {
   return readLedger(async (tx) => {
-    const [row] = await tx.select().from(card).where(eq(card.id, id));
+    const [row] = await tx.select().from(card).where(and(eq(card.id, id), eq(card.userId, userId)));
     if (!row) return null;
     if (row.defaultAccountId !== null && !await findAccount(tx, userId, row.defaultAccountId)) return null;
     if (row.defaultTagId !== null && !await findTag(tx, userId, row.defaultTagId)) return null;
@@ -141,7 +143,7 @@ export async function setAccountTag(userId: string, id: string, tagId: string | 
 export async function setCategoryTag(userId: string, envelopeId: string, tagId: string, assigned: boolean, actor = userActor(userId)): Promise<Result> {
   return settingsWrite(async (tx) => {
     if (typeof envelopeId !== "string" || typeof assigned !== "boolean" || !await findTag(tx, userId, tagId)) return null;
-    const [category] = await tx.select({ id: envelope.id }).from(envelope).where(and(eq(envelope.id, envelopeId), actor.kind === "mcp" ? eq(envelope.userId, userId) : undefined));
+    const [category] = await tx.select({ id: envelope.id }).from(envelope).where(and(eq(envelope.id, envelopeId), eq(envelope.userId, userId)));
     if (!category) return null;
     const link = { envelopeId, tagId };
     const predicate = and(eq(categoryTag.envelopeId, envelopeId), eq(categoryTag.tagId, tagId));
@@ -160,7 +162,7 @@ export async function setCategoryTag(userId: string, envelopeId: string, tagId: 
 export async function setCardDefaults(userId: string, id: string, input: CardDefaults, actor = userActor(userId)): Promise<Result> {
   return settingsWrite(async (tx) => {
     if (!input || typeof id !== "string") return null;
-    const [before] = await tx.select().from(card).where(and(eq(card.id, id), actor.kind === "mcp" ? eq(card.userId, userId) : undefined));
+    const [before] = await tx.select().from(card).where(and(eq(card.id, id), eq(card.userId, userId)));
     if (!before) return null;
     for (const accountId of [before.defaultAccountId, input.accountId]) {
       if (accountId !== null && !await findAccount(tx, userId, accountId)) return null;
@@ -178,12 +180,10 @@ export async function deleteTag(userId: string, id: string, actor = userActor(us
   return settingsWrite(async (tx) => {
     const before = await findTag(tx, userId, id);
     if (!before) return null;
-    if (actor.kind === "mcp") {
-      const links = await tx.select({ owner: envelope.userId }).from(categoryTag)
-        .innerJoin(envelope, eq(categoryTag.envelopeId, envelope.id)).where(eq(categoryTag.tagId, id));
-      const cards = await tx.select({ owner: card.userId }).from(card).where(eq(card.defaultTagId, id));
-      if ([...links, ...cards].some(({ owner }) => owner !== userId)) return null;
-    }
+    const linkedCategories = await tx.select({ owner: envelope.userId }).from(categoryTag)
+      .innerJoin(envelope, eq(categoryTag.envelopeId, envelope.id)).where(eq(categoryTag.tagId, id));
+    const cards = await tx.select().from(card).where(eq(card.defaultTagId, id));
+    if (linkedCategories.some(({ owner }) => owner !== userId) || cards.some((row) => row.userId !== userId)) return null;
     const links = await tx.delete(categoryTag).where(eq(categoryTag.tagId, id)).returning();
     for (const link of links) {
       await appendChange(tx, userId, actor, { entity: "category_tag", entityId: JSON.stringify([link.envelopeId, id]), before: link, after: null });
@@ -193,7 +193,6 @@ export async function deleteTag(userId: string, id: string, actor = userActor(us
       const [after] = await tx.update(budgetAccount).set({ tagId: null }).where(eq(budgetAccount.id, account.id)).returning();
       await appendChange(tx, userId, actor, { entity: "account", entityId: account.id, before: account, after });
     }
-    const cards = await tx.select().from(card).where(eq(card.defaultTagId, id));
     for (const row of cards) {
       const [after] = await tx.update(card).set({ defaultTagId: null }).where(eq(card.id, row.id)).returning();
       await appendChange(tx, userId, actor, { entity: "card_defaults", entityId: row.id, before: row, after });
@@ -306,7 +305,7 @@ export async function getChangeLog(userId: string) {
   return readLedger(async (tx) => tx.select().from(changeLog).where(eq(changeLog.userId, userId)).orderBy(changeLog.at, changeLog.id));
 }
 
-async function prepareTransaction(tx: LedgerWriteTransaction, userId: string, input: TransactionEdit, before?: LedgerRow, requireOwnedCategories = false): Promise<{ value: Prepared } | Refusal> {
+async function prepareTransaction(tx: LedgerWriteTransaction, userId: string, input: TransactionEdit, before?: LedgerRow, missingCategoryIsNotFound = false): Promise<{ value: Prepared } | Refusal> {
   if (!input || !["expense", "income", "transfer", "adjustment"].includes(input.kind)) return { error: "Choose a transaction kind." };
   const account = await findAccount(tx, userId, input.accountId);
   if (!account) return null;
@@ -337,8 +336,8 @@ async function prepareTransaction(tx: LedgerWriteTransaction, userId: string, in
       if (!line || !Number.isSafeInteger(line.amountCents)) return { error: "Enter line amounts in whole cents." };
       if (line.envelopeId !== null) {
         if (!validText(line.envelopeId)) return { error: "Choose a valid category." };
-        const [category] = await tx.select({ id: envelope.id }).from(envelope).where(and(eq(envelope.id, line.envelopeId), requireOwnedCategories ? eq(envelope.userId, userId) : undefined));
-        if (!category) return requireOwnedCategories ? null : { error: "Choose a valid category." };
+        const [category] = await tx.select({ id: envelope.id }).from(envelope).where(and(eq(envelope.id, line.envelopeId), eq(envelope.userId, userId)));
+        if (!category) return missingCategoryIsNotFound ? null : { error: "Choose a valid category." };
       }
       sum += BigInt(line.amountCents);
     }
@@ -621,7 +620,7 @@ export async function getBalances(userId: string) {
       compareNames(a, b) || a.name.localeCompare(b.name, "en-US", { sensitivity: "variant" }) ||
       (a.id < b.id ? -1 : a.id === b.id ? 0 : 1),
     );
-    const categories = (await tx.select({ id: envelope.id, name: envelope.name }).from(envelope)).sort(compareNames);
+    const categories = (await tx.select({ id: envelope.id, name: envelope.name }).from(envelope).where(eq(envelope.userId, userId))).sort(compareNames);
     const links = await tx.select({ envelopeId: categoryTag.envelopeId, tagId: categoryTag.tagId })
       .from(categoryTag).innerJoin(tag, eq(categoryTag.tagId, tag.id)).where(eq(tag.userId, userId));
     const transactions = await tx.select().from(ledgerTransaction).where(eq(ledgerTransaction.userId, userId));
