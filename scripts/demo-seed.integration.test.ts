@@ -84,6 +84,7 @@ async function ledgerSnapshot() {
     "select name, kind, tag_id from budget_account order by name",
     "select name from tag order by name",
     "select envelope_id, tag_id from category_tag",
+    "select envelope_id, effective_date, amount_cents, cadence, due_date, start_date from envelope_target",
     "select name, format, default_account_id, default_tag_id from card order by name",
     "select id, account_id, other_account_id, kind, date, payee, amount_cents, cleared, notes, tag_id, source, source_id, batch_id from ledger_transaction order by payee",
     "select transaction_id, position, envelope_id, amount_cents from transaction_line",
@@ -134,6 +135,13 @@ it("replaces the budget with the same synthetic data and all four card states on
   expect((await pool.query("select count(*)::int as count from card where default_account_id is not null and default_tag_id is not null")).rows).toEqual([{ count: 4 }]);
   expect((await pool.query("select kind, count(*)::int as count from ledger_transaction group by kind order by kind")).rows).toEqual([
     { kind: "adjustment", count: 1 }, { kind: "expense", count: 4 }, { kind: "income", count: 1 }, { kind: "transfer", count: 1 },
+  ]);
+  expect((await pool.query(`select e.name, t.cadence, t.amount_cents::int as cents, t.due_date::text as due_date
+    from envelope e left join envelope_target t on t.envelope_id = e.id order by e.name`)).rows).toEqual([
+    { name: "Dining", cadence: "goal", cents: 20000, due_date: "2020-12-31" },
+    { name: "Groceries", cadence: "monthly", cents: 20000, due_date: "2026-12-31" },
+    { name: "Supplies", cadence: "quarterly", cents: 25000, due_date: null },
+    { name: "Travel", cadence: null, cents: null, due_date: null },
   ]);
   expect((await pool.query("select count(*)::int as count from import_batch")).rows).toEqual([{ count: 1 }]);
   expect((await pool.query("select count(*)::int as count from ledger_transaction where batch_id is not null")).rows).toEqual([{ count: 3 }]);
