@@ -39,9 +39,9 @@ are listed alphabetically, case-insensitively.
 
 The `folder`, `envelope`, `card`, `payee_mapping` and `transaction_note`
 tables require a `user_id` referencing the auth user with deletion restricted.
-Runs and run rows belong to their card's user. Reads and mutations are limited to the owner's records; edits preserve ownership. Inserts take ownership from the
-session, the authenticated MCP key or the explicit seed owner. The migration backfills remaining ownerless rows when exactly one user
-exists, otherwise refusing to migrate while ownerless rows remain. Every
+Runs and run rows belong to their card's user. Reads and mutations are limited
+to the owner's records; edits preserve ownership. Inserts take ownership from
+the session, the authenticated MCP key or the explicit seed owner. Every
 Settings page and server operation validates the session and current allowlist
 before accessing budgeting data. Database constraints enforce case-insensitive
 name uniqueness, supported card formats and restrictive folder references.
@@ -185,9 +185,10 @@ only the loopback demo development and test databases.
 The stateless `/api/mcp` endpoint authenticates the current Bearer key. It
 takes the owner and audit actor from that authentication, never from tool
 arguments. Revoked keys and keys whose owners are no longer allowlisted
-are refused. Read tools, including categories and balances, return only the key owner's data. Writes use the same validated ledger operations as
-the application, restricted to the key owner's records. Foreign and
-ownerless category or card references are treated as not found on writes.
+are refused. Read tools, including categories and balances, return only the
+key owner's data. Writes use the same validated ledger operations as
+the application, restricted to the key owner's records. Foreign category or
+card references are treated as not found on writes.
 Ledger mutations and their change-log records commit together under the
 budget write lock. The audit actor is `mcp` with the key's ID, never the
 credential or its hash. Unexpected database errors return fixed messages.
@@ -251,7 +252,7 @@ existing default rules.
 | `delete_account` | `id` of an unused account. |
 | `add_tag` | `name`. |
 | `edit_tag` | `id`, `name`. |
-| `delete_tag` | `id`. Deletes the tag and clears its assignments; refuses foreign or ownerless category or card links. |
+| `delete_tag` | `id`. Deletes the tag and clears its assignments; refuses foreign category or card links. |
 | `set_account_tag` | Account `id`, `tagId` (ID or null). |
 | `set_category_tag` | `envelopeId`, `tagId`, `assigned` (boolean). |
 | `set_card_defaults` | Card `id`, `accountId` and `tagId` (each an ID or null). |

@@ -10,9 +10,7 @@ export const folder = pgTable("folder", {
 }, (table) => [
   // Separate root and nested indexes make NULL parents unique as well.
   uniqueIndex("folder_root_name_unique").on(table.userId, sql`budget_case_fold(${table.name}) collate "C"`).where(sql`${table.userId} is not null and ${table.parentFolderId} is null`),
-  uniqueIndex("folder_root_name_ownerless_unique").on(sql`budget_case_fold(${table.name}) collate "C"`).where(sql`${table.userId} is null and ${table.parentFolderId} is null`),
   uniqueIndex("folder_sibling_name_unique").on(table.userId, table.parentFolderId, sql`budget_case_fold(${table.name}) collate "C"`).where(sql`${table.userId} is not null and ${table.parentFolderId} is not null`),
-  uniqueIndex("folder_sibling_name_ownerless_unique").on(table.parentFolderId, sql`budget_case_fold(${table.name}) collate "C"`).where(sql`${table.userId} is null and ${table.parentFolderId} is not null`),
   check("folder_name_valid", sql`length(btrim(${table.name})) > 0 and length(${table.name}) <= 100`),
 ]);
 
@@ -23,9 +21,7 @@ export const envelope = pgTable("envelope", {
   folderId: text("folder_id").references(() => folder.id, { onDelete: "restrict" }),
 }, (table) => [
   uniqueIndex("envelope_root_name_unique").on(table.userId, sql`budget_case_fold(${table.name}) collate "C"`).where(sql`${table.userId} is not null and ${table.folderId} is null`),
-  uniqueIndex("envelope_root_name_ownerless_unique").on(sql`budget_case_fold(${table.name}) collate "C"`).where(sql`${table.userId} is null and ${table.folderId} is null`),
   uniqueIndex("envelope_folder_name_unique").on(table.userId, table.folderId, sql`budget_case_fold(${table.name}) collate "C"`).where(sql`${table.userId} is not null and ${table.folderId} is not null`),
-  uniqueIndex("envelope_folder_name_ownerless_unique").on(table.folderId, sql`budget_case_fold(${table.name}) collate "C"`).where(sql`${table.userId} is null and ${table.folderId} is not null`),
   check("envelope_name_valid", sql`length(btrim(${table.name})) > 0 and length(${table.name}) <= 100`),
 ]);
 
@@ -82,7 +78,6 @@ export const card = pgTable("card", {
   defaultTagId: text("default_tag_id").references(() => tag.id, { onDelete: "restrict" }),
 }, (table) => [
   uniqueIndex("card_name_unique").on(table.userId, sql`budget_case_fold(${table.name}) collate "C"`).where(sql`${table.userId} is not null`),
-  uniqueIndex("card_name_ownerless_unique").on(sql`budget_case_fold(${table.name}) collate "C"`).where(sql`${table.userId} is null`),
   check("card_format_valid", sql`${table.format} in ('amex', 'chase')`),
   check("card_name_valid", sql`length(btrim(${table.name})) > 0 and length(${table.name}) <= 100`),
 ]);
