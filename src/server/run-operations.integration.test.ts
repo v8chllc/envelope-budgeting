@@ -747,6 +747,44 @@ describe("record split payment", () => {
     expect(await database.select().from(schema.transactionLine)).toEqual(lines);
   });
 
+  it("keeps exact run and category sums when intermediate amounts exceed the safe integer range", async () => {
+    const { cardId, runId, selection } = await readyRun();
+    await pool.query(`update run_row set amount_cents=9007199254740991 where id='charge1';
+      update run_row set amount_cents=2 where id='charge2';
+      update run_row set amount_cents=-9007199254740991, envelope_id='charge' where id='refund1';
+      update run set balance_cents=2 where id='ready-run';`);
+    const home = await getCardsHome();
+    expect(home?.find(item => item.id === cardId)?.run).toMatchObject({ openTotalCents: 2, differenceCents: 0, step: "Split ready" });
+    const snapshot = await getSplit(cardId);
+    expect(snapshot).toMatchObject({ kind: "run", totalCents: 2, inLedgerRange: true, categories: [{ id: "charge", amountCents: 2 }] });
+    expect(await recordPayment(cardId, runId, selection)).toMatchObject({ ok: true });
+    expect(await database.select().from(schema.ledgerTransaction)).toEqual([expect.objectContaining({ amountCents: -2 })]);
+    expect(await database.select().from(schema.transactionLine)).toEqual([expect.objectContaining({ envelopeId: "charge", amountCents: -2 })]);
+  });
+
+  it("preserves exact oversized displayed sums and refuses an out-of-range ledger line", async () => {
+    const { cardId, runId, selection } = await readyRun();
+    await pool.query(`update run_row set amount_cents=9007199254740991 where id='charge1';
+      update run_row set amount_cents=2 where id='charge2';
+      update run_row set amount_cents=-9007199254740991, open=false where id='refund1';
+      update run set balance_cents=2 where id='ready-run';`);
+    const home = await getCardsHome();
+    expect(home?.find(item => item.id === cardId)?.run).toMatchObject({
+      openTotalCents: BigInt("9007199254740993"), differenceCents: -9007199254740991, step: "Reconcile",
+    });
+    await pool.query("update run_row set open=true where id='refund1'");
+    const snapshot = await getSplit(cardId);
+    expect(snapshot).toMatchObject({
+      totalCents: 2, inLedgerRange: false,
+      categories: [{ id: "charge", amountCents: BigInt("9007199254740993") }, { id: "refund", amountCents: -9007199254740991 }],
+    });
+    expect(await recordPayment(cardId, runId, selection)).toEqual({ error: "A split amount is outside the supported ledger range." });
+    expect(await database.select().from(schema.ledgerTransaction)).toEqual([]);
+    expect(await database.select().from(schema.transactionLine)).toEqual([]);
+    expect(await database.select().from(schema.changeLog)).toEqual([]);
+    expect(await database.select().from(schema.run)).toEqual([expect.objectContaining({ recordedPaymentId: null })]);
+  });
+
   it("refuses stale, incomplete, nonpositive, invalid and unauthorized selections without saving", async () => {
     const { cardId, runId, selection } = await readyRun();
     await pool.query(`insert into "user" (id, name, email) values ('other','Other','other@example.invalid');

@@ -10,9 +10,9 @@ import { alertStyle, fieldStyle, primaryButton, secondaryButton } from "../../..
 import { submitMarkEntered, submitRecordPayment } from "./actions";
 
 type Snapshot = Extract<NonNullable<Awaited<ReturnType<typeof getSplit>>>, { kind: "run" }>;
-type Props = Pick<Snapshot, "card" | "run" | "categories" | "totalCents" | "paymentOptions" | "payment">;
+type Props = Pick<Snapshot, "card" | "run" | "categories" | "totalCents" | "inLedgerRange" | "paymentOptions" | "payment">;
 
-export function Split({ card, run, categories, totalCents, paymentOptions, payment }: Props) {
+export function Split({ card, run, categories, totalCents, inLedgerRange, paymentOptions, payment }: Props) {
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<string>();
@@ -62,7 +62,7 @@ export function Split({ card, run, categories, totalCents, paymentOptions, payme
         <p className="mt-4 text-xs text-slate-500">Zero-amount categories are hidden</p>
       </section>
       {payment ? <RecordedPayment payment={payment} /> : paymentOpen && <PaymentForm
-        card={card} runId={run.id} options={paymentOptions} totalCents={totalCents} lineCount={categories.length}
+        card={card} runId={run.id} options={paymentOptions} totalCents={totalCents} inLedgerRange={inLedgerRange} lineCount={categories.length}
         onCancel={() => setPaymentOpen(false)} onRecorded={() => { setPaymentOpen(false); router.refresh(); }}
       />}
     </div>
@@ -74,18 +74,19 @@ export function Split({ card, run, categories, totalCents, paymentOptions, payme
   </main>;
 }
 
-function PaymentForm({ card, runId, options, totalCents, lineCount, onCancel, onRecorded }: {
-  card: Props["card"]; runId: string; options: Props["paymentOptions"]; totalCents: number; lineCount: number;
+function PaymentForm({ card, runId, options, totalCents, inLedgerRange, lineCount, onCancel, onRecorded }: {
+  card: Props["card"]; runId: string; options: Props["paymentOptions"]; totalCents: Props["totalCents"]; inLedgerRange: boolean; lineCount: number;
   onCancel: () => void; onRecorded: () => void;
 }) {
   const [accountId, setAccountId] = useState(options.defaultAccountId ?? "");
-  const [date, setDate] = useState(options.today);
+  const [date, setDate] = useState(() => new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: "America/Chicago" }).format(new Date()));
   const [tagId, setTagId] = useState(options.defaultTagId ?? "");
   const [error, setError] = useState<string>();
   const [pending, setPending] = useState(false);
   const saving = useRef(false);
   const unavailable = options.accounts.length === 0 ? "Add a checking or savings account in Settings before recording a payment."
-    : totalCents <= 0 ? "A payment requires a positive split total." : undefined;
+    : totalCents <= 0 ? "A payment requires a positive split total."
+    : !inLedgerRange ? "A split amount is outside the supported ledger range." : undefined;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -148,7 +149,7 @@ function RecordedPayment({ payment }: { payment: NonNullable<Props["payment"]> }
       <h2 id="recorded-payment-heading" className="text-xl font-semibold">Payment recorded</h2>
       <span className="rounded border border-green-200 px-2 py-1 text-xs font-medium text-green-800">Recorded</span>
     </div>
-    <p className="mt-3 text-sm leading-5 text-slate-600">{money(Math.abs(payment.amountCents))} from {payment.accountName} on {date}, with {payment.lineCount} split {payment.lineCount === 1 ? "line" : "lines"}, {payment.tagName ? `tagged ${payment.tagName}` : "no tag"}. Recorded {recordedAt} at {recordedTime}.</p>
+    <p className="mt-3 text-sm leading-5 text-slate-600">{money(Math.abs(payment.amountCents))} {payment.amountCents < 0 ? "from" : payment.amountCents > 0 ? "to" : "in"} {payment.accountName} on {date}, with {payment.lineCount} split {payment.lineCount === 1 ? "line" : "lines"}, {payment.tagName ? `tagged ${payment.tagName}` : "no tag"}. Recorded {recordedAt} at {recordedTime}.</p>
     <Link href="/transactions" className="mt-3 block text-sm font-medium text-indigo-700 hover:underline">View in Transactions</Link>
     <p className="mt-3 text-sm leading-5 text-slate-500">To change or remove it, edit or delete it in Transactions. A new upload starts a new run; this payment stays.</p>
   </section>;

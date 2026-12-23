@@ -17,21 +17,23 @@ const props = (): ComponentProps<typeof Split> => ({
   categories: [
     { id: "negative", path: "Food › Dining", folderId: "food", group: "Food", amountCents: -2545 },
     { id: "root", path: "Allowance", folderId: null, group: null, amountCents: 8412 },
-  ], totalCents: 5867,
+  ], totalCents: 5867, inLedgerRange: true,
   paymentOptions: {
     accounts: [{ id: "checking", name: "Example checking", kind: "checking" }, { id: "savings", name: "Example savings", kind: "savings" }],
-    tags: [{ id: "personal", name: "Personal" }], defaultAccountId: "checking", defaultTagId: "personal", today: "2026-12-23",
+    tags: [{ id: "personal", name: "Personal" }], defaultAccountId: "checking", defaultTagId: "personal",
   },
   payment: null,
 });
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-12-23T17:00:00Z"));
   navigation.refresh.mockReset(); writeText.mockReset().mockResolvedValue(undefined);
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
   vi.mocked(submitMarkEntered).mockReset().mockResolvedValue({ kind: "conflict" });
   vi.mocked(submitRecordPayment).mockReset().mockResolvedValue({ ok: true, id: "payment" });
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
 });
-afterEach(async () => { await act(async () => root.unmount()); container.remove(); });
+afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.useRealTimers(); });
 const button = (text: string) => [...container.querySelectorAll("button")].find((item) => item.textContent === text)!;
 async function click(element: HTMLElement) { await act(async () => element.click()); }
 
@@ -128,5 +130,38 @@ describe("Split payment panel", () => {
     expect(button("Payment recorded").disabled).toBe(true);
     expect(button("Mark entered in Goodbudget")).toBeTruthy();
     expect(container.querySelector("form")).toBeNull();
+    input.payment = { ...input.payment, amountCents: 6000 };
+    await act(async () => root.render(<Split {...input} />));
+    expect(container.textContent).toContain("$60.00 to Example savings");
+    expect(container.textContent).not.toContain("$60.00 from Example savings");
+  });
+  it("uses Chicago's current date when opened after midnight and preserves an edited date", async () => {
+    vi.setSystemTime(new Date("2026-12-24T05:59:00Z"));
+    await act(async () => root.render(<Split {...props()} />));
+    vi.setSystemTime(new Date("2026-12-24T06:01:00Z"));
+    await click(button("Record payment"));
+    const date = container.querySelector('input[type="date"]') as HTMLInputElement;
+    expect(date.value).toBe("2026-12-24");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(date, "2026-12-22");
+      date.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    vi.mocked(submitRecordPayment).mockResolvedValueOnce({ error: "Refused payment" });
+    await click(button("Record $58.67"));
+    expect(submitRecordPayment).toHaveBeenCalledWith("example-card", "example-run", { accountId: "checking", date: "2026-12-22", tagId: "personal" });
+    expect(date.value).toBe("2026-12-22");
+  });
+  it("keeps oversized category amounts exact for display and copying and refuses recording", async () => {
+    const input = props();
+    input.inLedgerRange = false;
+    input.categories[0].amountCents = BigInt("9007199254740993");
+    input.categories[1].amountCents = -9007199254740991;
+    input.totalCents = 2;
+    await openPanel(input);
+    expect(container.textContent).toContain("$90,071,992,547,409.93");
+    expect(container.textContent).toContain("A split amount is outside the supported ledger range.");
+    expect(button("Record $0.02").disabled).toBe(true);
+    await click(button("Copy all"));
+    expect(writeText).toHaveBeenCalledWith("Food › Dining\t90071992547409.93\nAllowance\t-90071992547409.91");
   });
 });

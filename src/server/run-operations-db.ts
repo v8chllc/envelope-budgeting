@@ -18,13 +18,23 @@ export type LoadResult = { ok: true } | { error: LoadError } | null;
 export type RunStep = "Reconcile" | "Categorize" | "Split ready" | "Done";
 export type CategoryOption = { id: string; path: string; folderId: string | null; group: string | null };
 
+function inSafeCentRange(cents: bigint): boolean {
+  return cents >= BigInt(Number.MIN_SAFE_INTEGER) && cents <= BigInt(Number.MAX_SAFE_INTEGER);
+}
+
+// Keep ordinary amounts as numbers for existing consumers. A sum outside
+// the ledger's safe integer range can still be displayed exactly as a bigint.
+function displayCents(cents: bigint): number | bigint {
+  return inSafeCentRange(cents) ? Number(cents) : cents;
+}
+
 function runState(latest: { balanceCents: number; doneAt: Date | null }, rows: { amountCents: number; envelopeId: string | null }[]) {
-  const openTotalCents = rows.reduce((total, row) => total + row.amountCents, 0);
-  const differenceCents = latest.balanceCents - openTotalCents;
-  const step: RunStep = differenceCents !== 0 ? "Reconcile"
+  const openTotalCents = rows.reduce((total, row) => total + BigInt(row.amountCents), BigInt(0));
+  const differenceCents = BigInt(latest.balanceCents) - openTotalCents;
+  const step: RunStep = differenceCents !== BigInt(0) ? "Reconcile"
     : rows.some((row) => row.envelopeId === null) ? "Categorize"
     : latest.doneAt ? "Done" : "Split ready";
-  return { openTotalCents, differenceCents, step };
+  return { openTotalCents: displayCents(openTotalCents), differenceCents: displayCents(differenceCents), step };
 }
 
 export async function loadRun(userId: string, cardId: string, csv: string, balanceCents: number): Promise<LoadResult> {
@@ -185,11 +195,14 @@ export async function getCategorize(userId: string, cardId: string) {
 }
 
 function splitTotals(rows: { envelopeId: string | null; amountCents: number }[]) {
-  const totals = new Map<string, number>();
+  const totals = new Map<string, bigint>();
   for (const row of rows) {
-    if (row.envelopeId !== null) totals.set(row.envelopeId, (totals.get(row.envelopeId) ?? 0) + row.amountCents);
+    if (row.envelopeId !== null) totals.set(row.envelopeId, (totals.get(row.envelopeId) ?? BigInt(0)) + BigInt(row.amountCents));
   }
-  return totals;
+  const nonzero = [...totals].filter(([, amount]) => amount !== BigInt(0));
+  const total = nonzero.reduce((sum, [, amount]) => sum + amount, BigInt(0));
+  const inLedgerRange = inSafeCentRange(total) && nonzero.every(([, amount]) => inSafeCentRange(amount));
+  return { categories: new Map(nonzero), total, inLedgerRange };
 }
 
 export async function getSplit(userId: string, cardId: string) {
@@ -197,8 +210,9 @@ export async function getSplit(userId: string, cardId: string) {
     await tx.execute(sql`set transaction isolation level repeatable read, read only`);
     const snapshot = await readCategoryRun(tx, userId, cardId);
     if (snapshot.kind !== "run") return snapshot;
-    const totals = splitTotals(snapshot.rows);
-    const categories = snapshot.categories.map((category) => ({ ...category, amountCents: totals.get(category.id) ?? 0 })).filter((category) => category.amountCents !== 0);
+    const split = splitTotals(snapshot.rows);
+    const categories = snapshot.categories.filter(category => split.categories.has(category.id))
+      .map(category => ({ ...category, amountCents: displayCents(split.categories.get(category.id)!) }));
     const [defaults] = await tx.select({ accountId: card.defaultAccountId, tagId: card.defaultTagId }).from(card).where(and(eq(card.id, cardId), eq(card.userId, userId)));
     const accounts = (await tx.select({ id: budgetAccount.id, name: budgetAccount.name, kind: budgetAccount.kind }).from(budgetAccount).where(eq(budgetAccount.userId, userId))).sort(compareNames);
     const eligibleAccounts = accounts.filter(account => account.kind === "checking" || account.kind === "savings");
@@ -207,7 +221,6 @@ export async function getSplit(userId: string, cardId: string) {
       accounts: eligibleAccounts, tags,
       defaultAccountId: eligibleAccounts.find(account => account.id === defaults.accountId)?.id ?? null,
       defaultTagId: tags.find(item => item.id === defaults.tagId)?.id ?? null,
-      today: new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: "America/Chicago" }).format(new Date()),
     };
     let payment: { amountCents: number; accountName: string; date: string; lineCount: number; tagName: string | null; recordedAt: Date } | null = null;
     if (snapshot.run.recordedPaymentId !== null) {
@@ -225,7 +238,7 @@ export async function getSplit(userId: string, cardId: string) {
         };
       }
     }
-    return { ...snapshot, categories, totalCents: categories.reduce((total, category) => total + category.amountCents, 0), paymentOptions, payment };
+    return { ...snapshot, categories, totalCents: displayCents(split.total), inLedgerRange: split.inLedgerRange, paymentOptions, payment };
   });
 }
 
@@ -350,10 +363,11 @@ export async function recordPayment(userId: string, cardId: string, expectedRunI
       const ownedRows = ownedRunRows(rows, categoryIds);
       const state = runState(latest, ownedRows);
       if (state.step !== "Split ready" && state.step !== "Done") return { error: "Finish reconciling and categorizing this split first." };
-      const lines = [...splitTotals(ownedRows)].filter(([, amount]) => amount !== 0)
-        .map(([envelopeId, amount]) => ({ envelopeId, amountCents: -amount }));
-      const amountCents = lines.reduce((total, line) => total + line.amountCents, 0);
-      if (amountCents >= 0) return { error: "A payment requires a positive split total." };
+      const split = splitTotals(ownedRows);
+      if (split.total <= BigInt(0)) return { error: "A payment requires a positive split total." };
+      if (!split.inLedgerRange) return { error: "A split amount is outside the supported ledger range." };
+      const lines = [...split.categories].map(([envelopeId, amount]) => ({ envelopeId, amountCents: Number(-amount) }));
+      const amountCents = Number(-split.total);
       const [account] = await tx.select().from(budgetAccount).where(and(eq(budgetAccount.id, selection.accountId), eq(budgetAccount.userId, userId)));
       if (!account || (account.kind !== "checking" && account.kind !== "savings")) return { error: "Choose a checking or savings account." };
       const created = await addTransactionInWrite(tx, userId, {
