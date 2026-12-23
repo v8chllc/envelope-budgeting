@@ -587,3 +587,112 @@ it("preserves named duplicate account and tag results", async () => {
   await unchanged(() => ledger.addAccount("a", { name: account.name.toUpperCase(), kind: "cash" }), { error: "An account with that name already exists." });
   await unchanged(() => ledger.addTag("a", { name: tag.name.toUpperCase() }), { error: "A tag with that name already exists." });
 });
+
+it("previews mixed import rows without ledger or log writes, saves normalized rows once, and logs the MCP actor", async () => {
+  const { account } = await seed();
+  const actor = { kind: "mcp", id: "example-key-id" } as const;
+  const row = {
+    accountId: account.id, kind: "expense", date: "2026-12-20", payee: "Example market",
+    amountCents: -400, source: "example-bank", lines: [{ envelopeId: "category", amountCents: -400 }],
+  } as const;
+  const rows = [
+    { ...row, sourceId: "example-1" },
+    { ...row, sourceId: "example-1" },
+    { ...row, payee: "Example cafe" },
+    { ...row, payee: "Example cafe" },
+    { ...row, amountCents: -500 },
+    null,
+  ];
+  const before = await snapshot();
+  const preview = await ledger.previewImport("a", rows);
+  expect(preview.rows.map(({ status }) => status)).toEqual(["added", "skipped", "added", "added", "refused", "refused"]);
+  expect(preview.rows.every(({ reason }) => reason.length > 0)).toBe(true);
+  expect(await snapshot()).toEqual(before);
+  expect(await ledger.saveImportPreview("b", preview.previewId, actor)).toBeNull();
+
+  const results = await Promise.all([
+    ledger.saveImportPreview("a", preview.previewId, actor),
+    ledger.saveImportPreview("a", preview.previewId, actor),
+  ]);
+  const transactionIds = results.flatMap((result) => result && "ok" in result ? result.transactionIds : []);
+  expect(transactionIds).toHaveLength(3);
+  const transactions = await ledger.getTransactions("a");
+  expect(transactions.map(({ payee }) => payee).sort()).toEqual(["Example cafe", "Example cafe", "Example market"]);
+  expect(transactions.every(({ amountCents, tagId }) => amountCents === -400 && tagId === account.tagId)).toBe(true);
+  expect(await ledger.getBatches("a")).toHaveLength(1);
+  const logs = (await ledger.getChangeLog("a")).filter(({ actorKind }) => actorKind === "mcp");
+  expect(logs).toHaveLength(4);
+  expect(logs.every(({ actorId }) => actorId === actor.id)).toBe(true);
+  const overlapping = await ledger.previewImport("a", [
+    ...rows.slice(0, 4), { ...row, payee: "Example bookstore" },
+  ]);
+  expect(overlapping.rows.map(({ status }) => status)).toEqual(["skipped", "skipped", "skipped", "skipped", "added"]);
+});
+
+it("refuses stale previews atomically after any owner ledger change but ignores another owner's log", async () => {
+  const { account } = await seed();
+  const actor = { kind: "mcp", id: "example-key-id" } as const;
+  const row = {
+    accountId: account.id, kind: "income", date: "2026-12-20", payee: "Example refund", amountCents: 400,
+    source: "example-bank", lines: [{ envelopeId: null, amountCents: 400 }],
+  };
+  const preview = await ledger.previewImport("a", [row]);
+  const stale = await ledger.previewImport("a", [row]);
+  await seed("b");
+  expect(await ledger.saveImportPreview("a", preview.previewId, actor)).toMatchObject({ ok: true });
+  await unchanged(() => ledger.saveImportPreview("a", stale.previewId, actor), { error: "The ledger changed since this preview." });
+  const newPreview = await ledger.previewImport("a", [{ ...row, payee: "Another refund" }]);
+  await ledger.editAccount("a", account.id, { name: "Example renamed", kind: "savings" });
+  await unchanged(() => ledger.saveImportPreview("a", newPreview.previewId, actor), { error: "The ledger changed since this preview." });
+  const skipped = await ledger.previewImport("a", [row]);
+  expect(skipped.rows[0].status).toBe("skipped");
+  await unchanged(() => ledger.saveImportPreview("a", skipped.previewId, actor), { ok: true, batchId: null, transactionIds: [] });
+});
+
+it("matches legacy batch rows, keeps fingerprints across edits, and allows import again after undo", async () => {
+  const { account } = await seed();
+  const actor = { kind: "mcp", id: "example-key-id" } as const;
+  const row = {
+    accountId: account.id, kind: "expense", date: "2026-12-20", payee: "Example market", amountCents: -400,
+    source: "example-bank", lines: [{ envelopeId: null, amountCents: -400 }],
+  } satisfies ledger.TransactionInput;
+  await ledger.saveBatch("a", [row]);
+  const preview = await ledger.previewImport("a", [row, row]);
+  expect(preview.rows.map(({ status }) => status)).toEqual(["skipped", "added"]);
+  const saved = await ledger.saveImportPreview("a", preview.previewId, actor);
+  if (!saved || !("ok" in saved) || !saved.batchId) throw new Error("Expected a saved batch.");
+  await ledger.editTransaction("a", saved.transactionIds[0], { ...row, payee: "Edited example market" });
+  expect((await ledger.previewImport("a", [row, row])).rows.map(({ status }) => status)).toEqual(["skipped", "skipped"]);
+  await ledger.undoBatch("a", saved.batchId, actor);
+  expect((await ledger.previewImport("a", [row, row])).rows.map(({ status }) => status)).toEqual(["skipped", "added"]);
+});
+
+it("refuses foreign and ownerless import categories and accounts", async () => {
+  const { account } = await seed();
+  const other = await seed("b");
+  await pool.query("insert into envelope (id, name, user_id) values ('foreign', 'Foreign category', 'b'), ('ownerless', 'Ownerless category', null)");
+  const row = {
+    accountId: account.id, kind: "expense", date: "2026-12-20", payee: "Example market", amountCents: -400,
+    source: "example-bank", lines: [{ envelopeId: null, amountCents: -400 }],
+  };
+  const preview = await ledger.previewImport("a", [
+    { ...row, accountId: other.account.id },
+    { ...row, lines: [{ envelopeId: "foreign", amountCents: -400 }] },
+    { ...row, lines: [{ envelopeId: "ownerless", amountCents: -400 }] },
+  ]);
+  expect(preview.rows).toEqual(Array.from({ length: 3 }, () => ({ status: "refused", reason: "Record not found." })));
+});
+
+it("preserves export occurrence ordinals when a refused row is repaired later", async () => {
+  const { account } = await seed();
+  const actor = { kind: "mcp", id: "example-key-id" } as const;
+  const row = {
+    accountId: account.id, kind: "expense", date: "2026-12-20", payee: "Example market", amountCents: -400,
+    source: "example-bank", lines: [{ envelopeId: null, amountCents: -400 }],
+  };
+  const preview = await ledger.previewImport("a", [{ ...row, lines: [] }, row]);
+  expect(preview.rows.map(({ status }) => status)).toEqual(["refused", "added"]);
+  await ledger.saveImportPreview("a", preview.previewId, actor);
+  const repaired = await ledger.previewImport("a", [row, row]);
+  expect(repaired.rows.map(({ status }) => status)).toEqual(["added", "skipped"]);
+});

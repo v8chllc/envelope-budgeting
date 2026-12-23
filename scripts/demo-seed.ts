@@ -26,7 +26,7 @@ export async function seedDemo({ withoutKey = false }: { withoutKey?: boolean } 
     const [owner] = await tx.select({ id: user.id }).from(user).where(eq(user.email, email));
     // The validated demo database may contain ledger references and append-only
     // logs. Reset every budget table together, without cascading into auth.
-    await tx.execute(sql`truncate change_log, transaction_line, ledger_transaction, import_batch,
+    await tx.execute(sql`truncate import_preview, change_log, transaction_line, ledger_transaction, import_batch,
       category_tag, run_row, run, card, payee_mapping, transaction_note,
       envelope, folder, budget_account, tag`);
     return owner.id;

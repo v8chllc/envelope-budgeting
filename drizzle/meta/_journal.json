@@ -57,6 +57,13 @@
       "when": 1797988668804,
       "tag": "0007_charming_onslaught",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798038864243,
+      "tag": "0008_yielding_mikhail_rasputin",
+      "breakpoints": true
     }
   ]
 }

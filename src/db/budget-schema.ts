@@ -118,6 +118,14 @@ export const importBatch = pgTable("import_batch", {
   undoneAt: timestamp("undone_at", { withTimezone: true }),
 });
 
+export const importPreview = pgTable("import_preview", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "restrict" }),
+  changeCount: text("change_count").notNull(),
+  transactions: jsonb("transactions").notNull(),
+  consumed: boolean("consumed").default(false).notNull(),
+});
+
 export const ledgerTransaction = pgTable("ledger_transaction", {
   id: text("id").primaryKey(),
   userId: text("user_id").notNull().references(() => user.id, { onDelete: "restrict" }),
@@ -132,10 +140,12 @@ export const ledgerTransaction = pgTable("ledger_transaction", {
   tagId: text("tag_id").references(() => tag.id, { onDelete: "restrict" }),
   source: text("source").notNull(),
   sourceId: text("source_id"),
+  importFingerprint: text("import_fingerprint"),
   batchId: text("batch_id").references(() => importBatch.id, { onDelete: "restrict" }),
 }, (table) => [
   check("ledger_transaction_kind_valid", sql`${table.kind} in ('expense', 'income', 'transfer', 'adjustment')`),
   check("ledger_transaction_transfer_valid", sql`(${table.kind} = 'transfer' and ${table.otherAccountId} is not null and ${table.otherAccountId} <> ${table.accountId}) or (${table.kind} <> 'transfer' and ${table.otherAccountId} is null)`),
+  uniqueIndex("ledger_transaction_fingerprint_unique").on(table.userId, table.importFingerprint),
   uniqueIndex("ledger_transaction_source_unique").on(table.accountId, table.source, table.sourceId).where(sql`${table.sourceId} is not null and ${table.sourceId} <> ''`),
 ]);
 
