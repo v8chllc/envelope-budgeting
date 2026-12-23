@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -84,11 +84,11 @@ async function snapshot(includeKeys = true) {
 }
 
 const call = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_transactions", arguments: {} } };
-function request(key: string | null, method = "POST", origin?: string) {
+function request(key: string | null, method = "POST", origin?: string, body: unknown = call) {
   const headers = new Headers({ Accept: "application/json, text/event-stream", "Content-Type": "application/json" });
   if (key !== null) headers.set("Authorization", `Bearer ${key}`);
   if (origin !== undefined) headers.set("Origin", origin);
-  return new Request(endpoint, { method, headers, body: method === "POST" ? JSON.stringify(call) : undefined });
+  return new Request(endpoint, { method, headers, body: method === "POST" ? JSON.stringify(body) : undefined });
 }
 
 it("refuses missing, wrong, revoked and no-longer-allowed owner keys uniformly before dispatch", async () => {
@@ -250,8 +250,14 @@ it("previews, saves, skips overlap and refuses stale previews via independent MC
     // These tool requests have independent transports and no server session.
     const saved = await data(client, "save_import", { previewId: preview.previewId });
     expect(saved.transactionIds).toHaveLength(2);
-    expect((await ledger.getTransactions("a")).filter((row) => row.batchId === saved.batchId).map((row) => row.payee).sort())
-      .toEqual(["Example bookstore", "Example market"]);
+    const added = (await ledger.getTransactions("a")).filter((row) => row.batchId === saved.batchId);
+    expect(added.map((row) => row.payee).sort()).toEqual(["Example bookstore", "Example market"]);
+    expect(added).toEqual(expect.arrayContaining([
+      expect.objectContaining({ ...importedRow, sourceId: null, tagId: "tag-a", cleared: false, notes: "",
+        lines: [expect.objectContaining(importedRow.lines[0])] }),
+      expect.objectContaining({ ...importedRow, payee: "Example market", sourceId: "same-id", tagId: "tag-a",
+        cleared: false, notes: "", lines: [expect.objectContaining(importedRow.lines[0])] }),
+    ]));
     const afterSave = await snapshot(false);
     expect(await data(client, "save_import", { previewId: preview.previewId })).toEqual({ ok: true, batchId: null, transactionIds: [] });
     expect(await snapshot(false) === afterSave).toBe(true);
@@ -342,6 +348,106 @@ it("sets up accounts, tags, assignments and card defaults through MCP with owner
     expect(await data(client, "delete_account", { id: account.id })).toEqual({ ok: true });
     expect(await data(client, "delete_tag", { id: tag.id })).toEqual({ ok: true });
     expect(await ledger.getCategoryTags("a")).toEqual([]);
+    await expectMcpLogs();
+  } finally {
+    await client.close();
+  }
+});
+
+it("serializes concurrent MCP saves, rejects foreign previews, and ignores another owner's changes", async () => {
+  const ownerKey = await requiredKey("a");
+  const owner = await connect(ownerKey);
+  const concurrent = await connect(ownerKey);
+  const other = await connect(await requiredKey("b"));
+  try {
+    const preview = await data(owner, "preview_import", { rows: [importedRow, importedRow] });
+    await refused(other, "save_import", { previewId: preview.previewId }, "Record not found.");
+    await data(other, "add_tag", { name: "Example separate owner" });
+    const results = await Promise.all([owner, concurrent].map((client) =>
+      data(client, "save_import", { previewId: preview.previewId })));
+    const ids = results.flatMap((result) => result.transactionIds);
+    expect(ids).toHaveLength(2);
+    expect(new Set(ids).size).toBe(2);
+    expect(results.filter((result) => result.batchId !== null)).toHaveLength(1);
+    expect((await ledger.getTransactions("a")).filter((row) => ids.includes(row.id))).toHaveLength(2);
+    const overlap = await data(owner, "preview_import", { rows: [importedRow, importedRow, { ...importedRow, payee: "Example bakery" }] });
+    expect(overlap.rows.map((row: { status: string }) => row.status)).toEqual(["skipped", "skipped", "added"]);
+    await data(owner, "add_tag", { name: "Example intervening owner change" });
+    await refused(owner, "save_import", { previewId: overlap.previewId }, "The ledger changed since this preview.");
+  } finally {
+    await Promise.all([owner.close(), concurrent.close(), other.close()]);
+  }
+});
+
+it.each(["amount", "account", "other account", "date", "kind", "lines"] as const)(
+  "refuses MCP undo after a protected %s edit without changing the ledger", async (field) => {
+    const client = await connect(await requiredKey("a"));
+    try {
+      const input = field === "other account"
+        ? { ...importedRow, kind: "transfer", otherAccountId: "cash-a", lines: [] }
+        : importedRow;
+      if (field === "other account") await data(client, "add_account", { name: "Example third account", kind: "savings" });
+      const third = (await ledger.getAccounts("a")).find((row) => row.name === "Example third account");
+      const mutations = {
+        amount: { amountCents: -401, lines: [{ envelopeId: "food", amountCents: -401 }] },
+        account: { accountId: "cash-a" },
+        "other account": { otherAccountId: third?.id },
+        date: { date: "2026-12-16" },
+        kind: { kind: "adjustment" },
+        lines: { lines: [{ envelopeId: "utilities", amountCents: -400 }] },
+      };
+      const preview = await data(client, "preview_import", { rows: [input] });
+      const batch = await data(client, "save_import", { previewId: preview.previewId });
+      await data(client, "edit_transaction", { id: batch.transactionIds[0], ...input, ...mutations[field] });
+      await refused(client, "undo_batch", { batchId: batch.batchId }, "This batch cannot be undone because its transactions have changed.");
+      await expectMcpLogs();
+    } finally {
+      await client.close();
+    }
+  });
+
+it("rejects write requests with missing, wrong, revoked and disallowed keys before modifying any data", async () => {
+  const revoked = await requiredKey("a");
+  const other = await requiredKey("b");
+  const replacement = await replaceMcpKey("a");
+  if (!replacement) throw new Error("Expected replacement");
+  state.allowed.delete("b@example.invalid");
+  const before = await snapshot();
+  const operation = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "delete_transaction", arguments: { id: "split" } } };
+  for (const key of [null, randomBytes(32).toString("hex"), revoked, other]) {
+    const response = await POST(request(key, "POST", undefined, operation));
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ jsonrpc: "2.0", id: null, error: { code: -32000, message: "Authentication required." } });
+  }
+  expect(await snapshot() === before).toBe(true);
+});
+
+it("rolls back import saves on audit failure without exposing credentials or database details in tool output", async () => {
+  const key = await requiredKey("a");
+  const keyHash = createHash("sha256").update(key).digest("hex");
+  const client = await connect(key);
+  try {
+    const preview = await data(client, "preview_import", { rows: [importedRow] });
+    await pool.query(`create function fail_mcp_audit() returns trigger language plpgsql as $$
+      begin if NEW.entity = 'transaction' then raise exception 'synthetic internal database detail'; end if; return NEW; end $$;
+      create trigger fail_mcp_audit before insert on change_log for each row execute function fail_mcp_audit()`);
+    const before = await snapshot(false);
+    try {
+      const result = await client.callTool({ name: "save_import", arguments: { previewId: preview.previewId } });
+      const serialized = JSON.stringify(result);
+      expect(serialized.includes(key) || serialized.includes(keyHash) || serialized.includes("synthetic internal database detail")).toBe(false);
+      expect(result.isError).toBe(true);
+      expect(result.content).toEqual([{ type: "text", text: "Unable to process budget operation." }]);
+      expect(await snapshot(false) === before).toBe(true);
+    } finally {
+      await pool.query("drop trigger fail_mcp_audit on change_log; drop function fail_mcp_audit()");
+    }
+    // Failure did not consume the preview.
+    const saved = await data(client, "save_import", { previewId: preview.previewId });
+    expect(saved.transactionIds).toHaveLength(1);
+    expect(JSON.stringify(saved).includes(key) || JSON.stringify(saved).includes(keyHash)).toBe(false);
+    const logs = await ledger.getChangeLog("a");
+    expect(JSON.stringify(logs).includes(key) || JSON.stringify(logs).includes(keyHash)).toBe(false);
     await expectMcpLogs();
   } finally {
     await client.close();
