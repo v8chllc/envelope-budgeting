@@ -1,7 +1,9 @@
 import "server-only";
-import { and, desc, eq, lte } from "drizzle-orm";
+import { and, desc, eq, lte, sql } from "drizzle-orm";
 import { envelope, envelopeTarget, targetCadences } from "../db/budget-schema";
 import { chicagoToday, validCalendarDate } from "../lib/calendar-date";
+import { targetProgress } from "../lib/target-progress";
+import { getDatabase } from "./database";
 import { appendChange, type LedgerActor, type LedgerWriteTransaction, writeLedger } from "./ledger-write";
 
 export type TargetCadence = typeof targetCadences[number];
@@ -66,4 +68,28 @@ export async function removeCategoryTarget(userId: string, actor: LedgerActor, e
 export async function deleteEnvelopeTargets(tx: LedgerWriteTransaction, userId: string, envelopeId: string, actor: LedgerActor) {
   const removed = await tx.delete(envelopeTarget).where(eq(envelopeTarget.envelopeId, envelopeId)).returning();
   for (const target of removed) await logTarget(tx, userId, actor, target, null);
+}
+
+/** All dated revisions grouped by the caller's own categories, in effective date order. */
+export async function readCategoryTargets(tx: LedgerWriteTransaction, userId: string, asOf: string, envelopeId?: string) {
+  const rows = await tx.select({ envelopeId: envelope.id, revision: envelopeTarget })
+    .from(envelope).leftJoin(envelopeTarget, eq(envelopeTarget.envelopeId, envelope.id))
+    .where(and(eq(envelope.userId, userId), envelopeId === undefined ? undefined : eq(envelope.id, envelopeId)))
+    .orderBy(envelope.id, envelopeTarget.effectiveDate);
+  const categories = new Map<string, TargetRevision[]>();
+  for (const row of rows) {
+    if (!categories.has(row.envelopeId)) categories.set(row.envelopeId, []);
+    if (row.revision) categories.get(row.envelopeId)!.push(row.revision);
+  }
+  return [...categories].map(([envelopeId, history]) => {
+    const revision = history.filter((row) => row.effectiveDate <= asOf).at(-1);
+    return { envelopeId, history, target: revision ? { ...revision, progress: targetProgress(revision, asOf) } : null };
+  });
+}
+
+export async function getCategoryTargets(userId: string, asOf = chicagoToday(), envelopeId?: string) {
+  return getDatabase().transaction(async (tx) => {
+    await tx.execute(sql`set transaction isolation level repeatable read, read only`);
+    return { asOf, categories: await readCategoryTargets(tx, userId, asOf, envelopeId) };
+  });
 }

@@ -3,6 +3,7 @@ import "server-only";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { removeCategoryTarget, setCategoryTarget, type TargetInput } from "./target-operations-db";
 import * as ledger from "./ledger-operations-db";
 import type { LedgerActor } from "./ledger-write";
 
@@ -49,6 +50,18 @@ async function toolResult(action: () => Promise<object | null>): Promise<CallToo
 
 export function registerWriteTools(server: McpServer, userId: string, keyId: string) {
   const actor: LedgerActor = { kind: "mcp", id: keyId };
+  server.registerTool("set_category_target", {
+    description: "Set a category target effective from a calendar date (YYYY-MM-DD), replacing any target for the same date.",
+    inputSchema: z.strictObject({
+      envelopeId: id, effectiveDate: z.string(), amountCents: z.number(),
+      cadence: z.string().describe("monthly, semi-monthly, every-three-months, quarterly, annual, or goal"),
+      dueDate: z.string().nullable().optional(), startDate: z.string().nullable().optional(),
+    }), annotations,
+  }, (input) => toolResult(() => setCategoryTarget(userId, actor, input as TargetInput)));
+  server.registerTool("remove_category_target", {
+    description: "Remove exactly one dated category target.",
+    inputSchema: z.strictObject({ envelopeId: id, effectiveDate: z.string() }), annotations,
+  }, ({ envelopeId, effectiveDate }) => toolResult(() => removeCategoryTarget(userId, actor, envelopeId, effectiveDate)));
   server.registerTool("preview_import", {
     description: "Preview ordered bank-export transaction inputs. Returns a preview ID and a disposition and reason per row; no ledger entries are written.",
     inputSchema: z.strictObject({

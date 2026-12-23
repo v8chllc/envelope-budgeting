@@ -78,7 +78,7 @@ async function requiredKey(owner: string) {
 }
 
 async function snapshot(includeKeys = true) {
-  const tables = ["user", "folder", "envelope", "tag", "budget_account", "category_tag", "card", "import_preview", "import_batch", "ledger_transaction", "transaction_line", "change_log", "session", "verification", "rate_limit", "account"];
+  const tables = ["user", "folder", "envelope", "envelope_target", "tag", "budget_account", "category_tag", "card", "import_preview", "import_batch", "ledger_transaction", "transaction_line", "change_log", "session", "verification", "rate_limit", "account"];
   if (includeKeys) tables.push("mcp_key");
   return JSON.stringify(await Promise.all(tables.map(async table => (await pool.query(`SELECT * FROM "${table}" ORDER BY 1, 2`)).rows)));
 }
@@ -149,11 +149,11 @@ it("preserves the six original read tools through the SDK client, matching exist
   const clientB = await connect(b);
   try {
     const tools = (await clientA.listTools()).tools;
-    const originalReadTools = tools.filter(tool => tool.name.startsWith("get_"));
-    expect(originalReadTools.map(tool => tool.name).sort()).toEqual([
-      "get_accounts", "get_balances", "get_batches", "get_categories", "get_tags", "get_transactions",
+    const readTools = tools.filter(tool => tool.name.startsWith("get_"));
+    expect(readTools.map(tool => tool.name).sort()).toEqual([
+      "get_accounts", "get_balances", "get_batches", "get_categories", "get_category_targets", "get_tags", "get_transactions",
     ]);
-    expect(originalReadTools.every(tool => tool.annotations?.readOnlyHint && !tool.annotations.destructiveHint)).toBe(true);
+    expect(readTools.every(tool => tool.annotations?.readOnlyHint && !tool.annotations.destructiveHint)).toBe(true);
     for (const [owner, client] of [["a", clientA], ["b", clientB]] as const) {
       expect(await data(client, "get_accounts")).toEqual(json(await ledger.getAccounts(owner)));
       expect(await data(client, "get_tags")).toEqual(json(await ledger.getTags(owner)));
@@ -505,4 +505,33 @@ it("refuses cleared changes to foreign category lines and ignores unrelated bala
     await refused(client, "set_transaction_cleared", { id: "split", cleared: true }, "Record not found.");
     expect(await data(client, "check_balance", { accountId: "bank-a", bankBalanceCents: 0 })).toMatchObject({ clearedBalanceCents: 0, differenceCents: 0 });
   } finally { await client.close(); }
+});
+
+it("sets, reads and removes authenticated dated targets through MCP", async () => {
+  const client = await connect(await requiredKey("a"));
+  try {
+    const target = { envelopeId: "food", effectiveDate: "2026-12-01", amountCents: 60000, cadence: "monthly", dueDate: "2026-12-31" };
+    expect(await data(client, "set_category_target", target)).toEqual({ ok: true });
+    expect(await data(client, "set_category_target", { ...target, effectiveDate: "2027-01-01", amountCents: 50000 })).toEqual({ ok: true });
+    expect(await data(client, "set_category_target", { ...target, effectiveDate: "2027-01-01", amountCents: 30000 })).toEqual({ ok: true });
+    const read = (asOf: string) => data(client, "get_category_targets", { envelopeId: "food", asOf });
+    const december = await read("2026-12-21");
+    expect(december.categories[0].target).toMatchObject({ amountCents: 60000, progress: { dueDate: "2026-12-31", expectedCents: 40645 } });
+    expect(december.categories[0].history.map((entry: { amountCents: number }) => entry.amountCents)).toEqual([60000, 30000]);
+    expect((await read("2027-01-15")).categories[0].target.amountCents).toBe(30000);
+    expect(await data(client, "remove_category_target", { envelopeId: "food", effectiveDate: "2027-01-01" })).toEqual({ ok: true });
+    expect((await read("2027-01-15")).categories[0].target.amountCents).toBe(60000);
+    expect(await data(client, "remove_category_target", { envelopeId: "food", effectiveDate: "2026-12-01" })).toEqual({ ok: true });
+    expect((await read("2027-01-15")).categories[0].target).toBeNull();
+    await refused(client, "set_category_target", { ...target, envelopeId: "travel" }, "Category not found.");
+    await refused(client, "remove_category_target", { envelopeId: "travel", effectiveDate: target.effectiveDate }, "Category not found.");
+    await refused(client, "set_category_target", { ...target, amountCents: 0 }, "Enter a positive whole number of cents.");
+    await refused(client, "set_category_target", { ...target, effectiveDate: "2026-02-30" }, "Choose a valid effective date.");
+    await refused(client, "set_category_target", { ...target, cadence: "daily" }, "Choose a valid cadence.");
+    await refused(client, "set_category_target", { ...target, startDate: "2026-11-01" }, "Only goals can have a valid start date.");
+    expect((await data(client, "get_category_targets", { envelopeId: "travel" })).categories).toEqual([]);
+    await expectMcpLogs();
+  } finally {
+    await client.close();
+  }
 });
