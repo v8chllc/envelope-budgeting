@@ -4,8 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const navigation = vi.hoisted(() => ({ refresh: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => navigation }));
-vi.mock("./actions", () => ({ submitMarkEntered: vi.fn() }));
-import { submitMarkEntered } from "./actions";
+vi.mock("./actions", () => ({ submitMarkEntered: vi.fn(), submitRecordPayment: vi.fn() }));
+import { submitMarkEntered, submitRecordPayment } from "./actions";
 import { Split } from "./split-view";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -18,11 +18,17 @@ const props = (): ComponentProps<typeof Split> => ({
     { id: "negative", path: "Food › Dining", folderId: "food", group: "Food", amountCents: -2545 },
     { id: "root", path: "Allowance", folderId: null, group: null, amountCents: 8412 },
   ], totalCents: 5867,
+  paymentOptions: {
+    accounts: [{ id: "checking", name: "Example checking", kind: "checking" }, { id: "savings", name: "Example savings", kind: "savings" }],
+    tags: [{ id: "personal", name: "Personal" }], defaultAccountId: "checking", defaultTagId: "personal", today: "2026-12-23",
+  },
+  payment: null,
 });
 beforeEach(() => {
   navigation.refresh.mockReset(); writeText.mockReset().mockResolvedValue(undefined);
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
   vi.mocked(submitMarkEntered).mockReset().mockResolvedValue({ kind: "conflict" });
+  vi.mocked(submitRecordPayment).mockReset().mockResolvedValue({ ok: true, id: "payment" });
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
 });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); });
@@ -68,5 +74,59 @@ describe("mounted Split interactions", () => {
     expect(navigation.refresh).toHaveBeenCalledTimes(1);
     expect(container.querySelector('[role="alert"]')!.textContent).toBe("This run has changed. Review the current split before marking it entered.");
     expect(button("Mark entered in Goodbudget").disabled).toBe(false);
+  });
+});
+
+
+describe("Split payment panel", () => {
+  async function openPanel(input = props()) {
+    await act(async () => root.render(<Split {...input} />));
+    await click(button("Record payment"));
+  }
+  it("opens with defaults and retains changed values when a payment is refused", async () => {
+    await openPanel();
+    const [account, tag] = container.querySelectorAll("select");
+    const date = container.querySelector('input[type="date"]') as HTMLInputElement;
+    expect([account.value, date.value, tag.value]).toEqual(["checking", "2026-12-23", "personal"]);
+    await act(async () => {
+      account.value = "savings"; account.dispatchEvent(new Event("change", { bubbles: true }));
+      tag.value = ""; tag.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    vi.mocked(submitRecordPayment).mockResolvedValueOnce({ error: "Refused payment" });
+    await click(button("Record $58.67"));
+    expect(submitRecordPayment).toHaveBeenCalledWith("example-card", "example-run", { accountId: "savings", date: "2026-12-23", tagId: null });
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe("Refused payment");
+    expect([account.value, date.value, tag.value]).toEqual(["savings", "2026-12-23", ""]);
+    vi.mocked(submitRecordPayment).mockRejectedValueOnce(new Error("Synthetic failure"));
+    await click(button("Record $58.67"));
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Unable to record");
+    expect([account.value, date.value, tag.value]).toEqual(["savings", "2026-12-23", ""]);
+    await click(button("Record $58.67"));
+    expect(navigation.refresh).toHaveBeenCalledOnce();
+  });
+  it("requires an account and explains why a split cannot be recorded", async () => {
+    const input = props(); input.paymentOptions.defaultAccountId = null;
+    await openPanel(input);
+    expect(button("Record $58.67").disabled).toBe(true);
+    await click(button("Cancel"));
+    input.paymentOptions.accounts = [];
+    await openPanel(input);
+    expect(container.textContent).toContain("Add a checking or savings account");
+    expect(button("Record $58.67").disabled).toBe(true);
+    await click(button("Cancel"));
+    const credit = props(); credit.totalCents = -100;
+    await openPanel(credit);
+    expect(container.textContent).toContain("A payment requires a positive split total.");
+    expect(button("Record −$1.00").disabled).toBe(true);
+  });
+  it("replaces the form with current recorded details and keeps Goodbudget action", async () => {
+    const input = props();
+    input.payment = { amountCents: -6000, accountName: "Example savings", date: "2026-12-22", lineCount: 3, tagName: "Personal", recordedAt: new Date("2026-12-23T17:05:00Z") };
+    await act(async () => root.render(<Split {...input} />));
+    expect(container.textContent).toContain("$60.00 from Example savings on Dec 22, 2026, with 3 split lines, tagged Personal. Recorded Dec 23 at 11:05 AM.");
+    expect(container.querySelector('a[href="/transactions"]')?.textContent).toBe("View in Transactions");
+    expect(button("Payment recorded").disabled).toBe(true);
+    expect(button("Mark entered in Goodbudget")).toBeTruthy();
+    expect(container.querySelector("form")).toBeNull();
   });
 });
