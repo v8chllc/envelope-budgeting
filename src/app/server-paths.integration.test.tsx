@@ -33,11 +33,11 @@ import NotesPage from "./settings/notes/page";
 import { createKey, replaceKey } from "./mcp-key-actions";
 import { signOut } from "./sign-out";
 import SplitPage from "./cards/[id]/split/page";
-import { submitMarkEntered } from "./cards/[id]/split/actions";
+import { submitMarkEntered, submitRecordPayment } from "./cards/[id]/split/actions";
 import { submitReset } from "./cards-actions";
 import CategorizePage from "./cards/[id]/categorize/page";
 import ReconcilePage from "./cards/[id]/reconcile/page";
-import { getCardsHome, loadRun, markRunDone, setRowEnvelope, setRowOpen, updateRunBalance } from "../server/run-operations";
+import { getCardsHome, getSplit, loadRun, markRunDone, setRowEnvelope, setRowOpen, updateRunBalance } from "../server/run-operations";
 import { addCard, addEnvelope, addFolder, deleteCard, getBudgetTree, getCards } from "../server/budget-operations";
 import { addNote } from "../server/category-rules";
 import UploadPage from "./cards/[id]/upload/page";
@@ -511,15 +511,49 @@ describe.sequential("Split server paths", () => {
     }
     const html = renderToStaticMarkup(await page("amex"));
     expect(html).toContain("Example Amex: split");
-    expect(html).toContain("Enter these amounts as the split of the card payment in Goodbudget");
+    expect(html).toContain("Record this split as the card payment, and enter the same split in Goodbudget until the cutover.");
     expect(html).toContain('aria-label="Main navigation"'); expect(html).toContain("Sign out");
-    expect(html).toContain("✓ Upload → ✓ Reconcile → ✓ Categorize → ");
+    expect(html).toContain("✓ Upload"); expect(html).toContain("✓ Reconcile"); expect(html).toContain("✓ Categorize"); expect(html).toContain("4. Split");
     expect(html).toMatch(/aria-label="Current balance"[^]*?<p[^>]*>\$58\.67<\/p>/);
     const rows = [...html.matchAll(/<tr class="border-t[^>]*>(.*?)<\/tr>/g)].map((match) => match[1].replace(/<[^>]*>/g, ""));
     expect(rows).toEqual(["Food › Dining−$25.45", "Allowance$84.12", "Total$58.67"]);
     expect(html).not.toContain("Food › Zero"); expect(html).not.toContain("$999.00");
     expect(html).toContain("Copy all"); expect(html).toContain("Mark entered in Goodbudget");
     expect(html).toMatch(/href="\/cards\/amex\/categorize"[^>]*>Back to categorize<\/a>/);
+    const ownerId = await fixtureOwnerId();
+    await database.insert(schema.budgetAccount).values([
+      { id: "checking", userId: ownerId, name: "Example checking", kind: "checking" },
+      { id: "savings", userId: ownerId, name: "Example savings", kind: "savings" },
+      { id: "cash", userId: ownerId, name: "Example cash", kind: "cash" },
+    ]);
+    await database.insert(schema.tag).values({ id: "personal", userId: ownerId, name: "Personal" });
+    await pool.query("update card set default_account_id='checking', default_tag_id='personal' where id='amex'");
+    const snapshot = await getSplit("amex");
+    if (snapshot?.kind !== "run") throw new Error("Expected Split");
+    const today = new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: "America/Chicago" }).format(new Date());
+    expect(snapshot.paymentOptions).toMatchObject({ defaultAccountId: "checking", defaultTagId: "personal", today, accounts: [{ id: "checking" }, { id: "savings" }] });
+    await pool.query("update card set default_account_id='cash' where id='amex'");
+    const cashDefault = await getSplit("amex");
+    expect(cashDefault).toMatchObject({ paymentOptions: { defaultAccountId: null } });
+    const recorded = await submitRecordPayment("amex", loaded.id, { accountId: "checking", date: "2026-12-22", tagId: "personal" });
+    expect(recorded).toMatchObject({ ok: true });
+    if ("error" in recorded) throw new Error("Payment failed");
+    expect(revalidatePath).toHaveBeenCalledWith("/transactions");
+    const firstRecorded = renderToStaticMarkup(await page("amex"));
+    expect(firstRecorded).toContain("$58.67 from Example checking on Dec 22, 2026, with 2 split lines, tagged Personal.");
+    expect(firstRecorded).toContain("View in Transactions");
+    expect(firstRecorded).toContain("Mark entered in Goodbudget");
+    const oldSnapshot = await getSplit("amex");
+    if (oldSnapshot?.kind !== "run") throw new Error("Expected recorded Split");
+    expect(await editTransaction(recorded.id, {
+      accountId: "savings", date: "2026-12-23", kind: "expense", payee: "Example Amex payment",
+      amountCents: -8000, tagId: null, lines: [{ envelopeId: "root", amountCents: -10545 }, { envelopeId: "negative", amountCents: 2545 }],
+    })).toEqual({ ok: true });
+    const updated = renderToStaticMarkup(await page("amex"));
+    expect(updated).toContain("$80.00 from Example savings on Dec 23, 2026, with 2 split lines, no tag.");
+    const newSnapshot = await getSplit("amex");
+    if (newSnapshot?.kind !== "run") throw new Error("Expected recorded Split");
+    expect(newSnapshot.payment?.recordedAt).toEqual(oldSnapshot.payment?.recordedAt);
     expect(await submitMarkEntered("amex", "unknown-run")).toEqual({ kind: "conflict" });
     await expect(submitMarkEntered("amex", loaded.id)).rejects.toThrow(/^REDIRECT \/cards$/);
     expect(revalidatePath).toHaveBeenCalledWith("/cards"); expect(revalidatePath).toHaveBeenCalledWith("/cards/amex/split");

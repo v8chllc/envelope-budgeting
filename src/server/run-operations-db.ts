@@ -1,7 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, getTableColumns, sql } from "drizzle-orm";
-import { budgetAccount, card, envelope, payeeMapping, run, runRow, transactionNote } from "../db/budget-schema";
+import { budgetAccount, card, changeLog, envelope, ledgerTransaction, payeeMapping, run, runRow, tag, transactionLine, transactionNote } from "../db/budget-schema";
 import { ROWS_PER_BULK_BATCH, type BulkCategorySelection } from "../lib/bulk-category-selection";
 import { budgetTree, compareNames, envelopePath, folderPath } from "../lib/budget-tree";
 import { importAssignments, longestMappings, normalizeMatchText } from "../lib/category-matching";
@@ -152,36 +152,36 @@ export async function updateRunBalance(userId: string, cardId: string, value: st
 }
 
 /** Category data and open rows share a snapshot with the current run. */
-async function getCategoryRun(userId: string, cardId: string, picker = false) {
+async function readCategoryRun(tx: Transaction, userId: string, cardId: string, picker = false) {
   if (typeof cardId !== "string") return { kind: "not_found" } as const;
-  return getDatabase().transaction(async (tx) => {
-    await tx.execute(sql`set transaction isolation level repeatable read, read only`);
-    const [selectedCard] = await tx.select({ id: card.id, name: card.name, format: card.format }).from(card).where(and(eq(card.id, cardId), eq(card.userId, userId)));
-    if (!selectedCard) return { kind: "not_found" } as const;
-    const [latest] = await tx.select(getTableColumns(run)).from(run).innerJoin(card, eq(run.cardId, card.id)).where(and(eq(run.cardId, cardId), eq(card.userId, userId)));
-    if (!latest) return { kind: "no_run", card: selectedCard } as const;
-    const rows = await tx.select().from(runRow).where(and(eq(runRow.runId, latest.id), eq(runRow.open, true))).orderBy(desc(runRow.date), asc(runRow.position));
-    const { folders, envelopes } = await readOwnedBudgetTree(tx, userId);
-    const byId = new Map(envelopes.map((item) => [item.id, item]));
-    const categories: CategoryOption[] = budgetTree(folders, envelopes).filter((item) => item.kind === "envelope").map((item) => {
-      const category = byId.get(item.id)!;
-      return { id: category.id, path: envelopePath(category, folders), folderId: category.folderId, group: category.folderId === null ? null : folderPath(category.folderId, folders).join(" › ") };
-    });
-    if (picker) {
-      const folderOrder = new Map(budgetTree(folders, []).map((item, index) => [item.id, index]));
-      const order = (id: string) => {
-        const folderId = byId.get(id)!.folderId;
-        return folderId === null ? -1 : folderOrder.get(folderId)!;
-      };
-      categories.sort((a, b) => order(a.id) - order(b.id));
-    }
-    const ownedRows = ownedRunRows(rows, new Set(byId.keys()));
-    return { kind: "run", card: selectedCard, run: { ...latest, ...runState(latest, ownedRows) }, rows: ownedRows, categories } as const;
+  const [selectedCard] = await tx.select({ id: card.id, name: card.name, format: card.format }).from(card).where(and(eq(card.id, cardId), eq(card.userId, userId)));
+  if (!selectedCard) return { kind: "not_found" } as const;
+  const [latest] = await tx.select(getTableColumns(run)).from(run).innerJoin(card, eq(run.cardId, card.id)).where(and(eq(run.cardId, cardId), eq(card.userId, userId)));
+  if (!latest) return { kind: "no_run", card: selectedCard } as const;
+  const rows = await tx.select().from(runRow).where(and(eq(runRow.runId, latest.id), eq(runRow.open, true))).orderBy(desc(runRow.date), asc(runRow.position));
+  const { folders, envelopes } = await readOwnedBudgetTree(tx, userId);
+  const byId = new Map(envelopes.map((item) => [item.id, item]));
+  const categories: CategoryOption[] = budgetTree(folders, envelopes).filter((item) => item.kind === "envelope").map((item) => {
+    const category = byId.get(item.id)!;
+    return { id: category.id, path: envelopePath(category, folders), folderId: category.folderId, group: category.folderId === null ? null : folderPath(category.folderId, folders).join(" › ") };
   });
+  if (picker) {
+    const folderOrder = new Map(budgetTree(folders, []).map((item, index) => [item.id, index]));
+    const order = (id: string) => {
+      const folderId = byId.get(id)!.folderId;
+      return folderId === null ? -1 : folderOrder.get(folderId)!;
+    };
+    categories.sort((a, b) => order(a.id) - order(b.id));
+  }
+  const ownedRows = ownedRunRows(rows, new Set(byId.keys()));
+  return { kind: "run", card: selectedCard, run: { ...latest, ...runState(latest, ownedRows) }, rows: ownedRows, categories } as const;
 }
 
 export async function getCategorize(userId: string, cardId: string) {
-  return getCategoryRun(userId, cardId, true);
+  return getDatabase().transaction(async (tx) => {
+    await tx.execute(sql`set transaction isolation level repeatable read, read only`);
+    return readCategoryRun(tx, userId, cardId, true);
+  });
 }
 
 function splitTotals(rows: { envelopeId: string | null; amountCents: number }[]) {
@@ -193,11 +193,40 @@ function splitTotals(rows: { envelopeId: string | null; amountCents: number }[])
 }
 
 export async function getSplit(userId: string, cardId: string) {
-  const snapshot = await getCategoryRun(userId, cardId);
-  if (snapshot?.kind !== "run") return snapshot;
-  const totals = splitTotals(snapshot.rows);
-  const categories = snapshot.categories.map((category) => ({ ...category, amountCents: totals.get(category.id) ?? 0 })).filter((category) => category.amountCents !== 0);
-  return { ...snapshot, categories, totalCents: categories.reduce((total, category) => total + category.amountCents, 0) };
+  return getDatabase().transaction(async (tx) => {
+    await tx.execute(sql`set transaction isolation level repeatable read, read only`);
+    const snapshot = await readCategoryRun(tx, userId, cardId);
+    if (snapshot.kind !== "run") return snapshot;
+    const totals = splitTotals(snapshot.rows);
+    const categories = snapshot.categories.map((category) => ({ ...category, amountCents: totals.get(category.id) ?? 0 })).filter((category) => category.amountCents !== 0);
+    const [defaults] = await tx.select({ accountId: card.defaultAccountId, tagId: card.defaultTagId }).from(card).where(and(eq(card.id, cardId), eq(card.userId, userId)));
+    const accounts = (await tx.select({ id: budgetAccount.id, name: budgetAccount.name, kind: budgetAccount.kind }).from(budgetAccount).where(eq(budgetAccount.userId, userId))).sort(compareNames);
+    const eligibleAccounts = accounts.filter(account => account.kind === "checking" || account.kind === "savings");
+    const tags = (await tx.select({ id: tag.id, name: tag.name }).from(tag).where(eq(tag.userId, userId))).sort(compareNames);
+    const paymentOptions = {
+      accounts: eligibleAccounts, tags,
+      defaultAccountId: eligibleAccounts.find(account => account.id === defaults.accountId)?.id ?? null,
+      defaultTagId: tags.find(item => item.id === defaults.tagId)?.id ?? null,
+      today: new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: "America/Chicago" }).format(new Date()),
+    };
+    let payment: { amountCents: number; accountName: string; date: string; lineCount: number; tagName: string | null; recordedAt: Date } | null = null;
+    if (snapshot.run.recordedPaymentId !== null) {
+      const [linked] = await tx.select().from(ledgerTransaction).where(and(eq(ledgerTransaction.id, snapshot.run.recordedPaymentId), eq(ledgerTransaction.userId, userId)));
+      if (linked) {
+        const lines = await tx.select({ position: transactionLine.position }).from(transactionLine).where(eq(transactionLine.transactionId, linked.id));
+        const changes = await tx.select({ at: changeLog.at, before: changeLog.before }).from(changeLog)
+          .where(and(eq(changeLog.userId, userId), eq(changeLog.entity, "transaction"), eq(changeLog.entityId, linked.id))).orderBy(changeLog.at, changeLog.id);
+        const created = changes.find(change => change.before === null);
+        if (!created) throw new Error("Missing payment creation record.");
+        payment = {
+          amountCents: linked.amountCents, accountName: accounts.find(account => account.id === linked.accountId)?.name ?? "Unknown account",
+          date: linked.date, lineCount: lines.length, tagName: tags.find(item => item.id === linked.tagId)?.name ?? null,
+          recordedAt: created.at,
+        };
+      }
+    }
+    return { ...snapshot, categories, totalCents: categories.reduce((total, category) => total + category.amountCents, 0), paymentOptions, payment };
+  });
 }
 
 type Transaction = Parameters<Parameters<ReturnType<typeof getDatabase>["transaction"]>[0]>[0];
