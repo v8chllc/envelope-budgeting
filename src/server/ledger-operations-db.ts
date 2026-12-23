@@ -1,7 +1,7 @@
 import "server-only";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { and, eq, or, sql } from "drizzle-orm";
-import { budgetAccount, card, categoryTag, changeLog, envelope, importBatch, ledgerTransaction, tag, transactionLine } from "../db/budget-schema";
+import { budgetAccount, card, categoryTag, changeLog, envelope, importBatch, importPreview, ledgerTransaction, tag, transactionLine } from "../db/budget-schema";
 import { normalizeName } from "../lib/budget-name";
 import { compareNames } from "../lib/budget-tree";
 import { getDatabase } from "./database";
@@ -269,18 +269,25 @@ async function readLedger<T>(action: (tx: LedgerWriteTransaction) => Promise<T>)
     throw new Error("Unable to read the transaction ledger.");
   }
 }
+function publicTransaction(snapshot: TransactionSnapshot) {
+  const { importFingerprint, ...transaction } = snapshot;
+  // Internal duplicate metadata is not part of the existing read interface.
+  void importFingerprint;
+  return transaction;
+}
+
 export async function getTransactions(userId: string) {
   return readLedger(async (tx) => {
     const rows = await tx.select().from(ledgerTransaction).where(eq(ledgerTransaction.userId, userId));
     const transactions: TransactionSnapshot[] = [];
     for (const row of rows) transactions.push(await withLines(tx, row));
-    return transactions;
+    return transactions.map(publicTransaction);
   });
 }
 export async function getTransaction(userId: string, id: string) {
   return readLedger(async (tx) => {
     const row = await findTransaction(tx, userId, id);
-    return row ? withLines(tx, row) : null;
+    return row ? publicTransaction(await withLines(tx, row)) : null;
   });
 }
 export async function getBatches(userId: string) {
@@ -293,7 +300,7 @@ export async function getChangeLog(userId: string) {
   return readLedger(async (tx) => tx.select().from(changeLog).where(eq(changeLog.userId, userId)).orderBy(changeLog.at, changeLog.id));
 }
 
-async function prepareTransaction(tx: LedgerWriteTransaction, userId: string, input: TransactionEdit, before?: LedgerRow): Promise<{ value: Prepared } | Refusal> {
+async function prepareTransaction(tx: LedgerWriteTransaction, userId: string, input: TransactionEdit, before?: LedgerRow, requireOwnedCategories = false): Promise<{ value: Prepared } | Refusal> {
   if (!input || !["expense", "income", "transfer", "adjustment"].includes(input.kind)) return { error: "Choose a transaction kind." };
   const account = await findAccount(tx, userId, input.accountId);
   if (!account) return null;
@@ -324,8 +331,8 @@ async function prepareTransaction(tx: LedgerWriteTransaction, userId: string, in
       if (!line || !Number.isSafeInteger(line.amountCents)) return { error: "Enter line amounts in whole cents." };
       if (line.envelopeId !== null) {
         if (typeof line.envelopeId !== "string") return { error: "Choose a valid category." };
-        const [category] = await tx.select({ id: envelope.id }).from(envelope).where(eq(envelope.id, line.envelopeId));
-        if (!category) return { error: "Choose a valid category." };
+        const [category] = await tx.select({ id: envelope.id }).from(envelope).where(and(eq(envelope.id, line.envelopeId), requireOwnedCategories ? eq(envelope.userId, userId) : undefined));
+        if (!category) return requireOwnedCategories ? null : { error: "Choose a valid category." };
       }
       sum += BigInt(line.amountCents);
     }
@@ -335,6 +342,7 @@ async function prepareTransaction(tx: LedgerWriteTransaction, userId: string, in
     value: {
       accountId: account.id, otherAccountId, kind: input.kind, date: input.date, payee: input.payee,
       amountCents: input.amountCents, cleared, notes, tagId, source, sourceId,
+      importFingerprint: before?.importFingerprint ?? null,
       lines: input.lines.map(({ envelopeId, amountCents }) => ({ envelopeId, amountCents })),
     },
   };
@@ -427,11 +435,116 @@ export async function saveBatch(userId: string, inputs: TransactionInput[], acto
       if (!result || "error" in result) return result;
       prepared.push(result.value);
     }
-    const [batch] = await tx.insert(importBatch).values({ id: randomUUID(), userId }).returning();
-    await appendChange(tx, userId, actor, { entity: "batch", entityId: batch.id, batchId: batch.id, before: null, after: batch });
-    const transactionIds: string[] = [];
-    for (const input of prepared) transactionIds.push(await createTransaction(tx, userId, actor, input, batch.id));
-    return { ok: true as const, batchId: batch.id, transactionIds };
+    return createBatch(tx, userId, actor, prepared);
+  });
+}
+
+async function createBatch(tx: LedgerWriteTransaction, userId: string, actor: LedgerActor, prepared: Prepared[]): Promise<BatchCreateResult> {
+  const [batch] = await tx.insert(importBatch).values({ id: randomUUID(), userId }).returning();
+  await appendChange(tx, userId, actor, { entity: "batch", entityId: batch.id, batchId: batch.id, before: null, after: batch });
+  const transactionIds: string[] = [];
+  for (const input of prepared) transactionIds.push(await createTransaction(tx, userId, actor, input, batch.id));
+  return { ok: true, batchId: batch.id, transactionIds };
+}
+
+type PreviewRow = { status: "added" | "skipped" | "refused"; reason: string };
+type PreviewResult = { previewId: string; rows: PreviewRow[] };
+
+function fingerprintBase(row: Pick<LedgerRow, "accountId" | "date" | "amountCents" | "payee">) {
+  return JSON.stringify([row.accountId, row.date, row.amountCents, row.payee]);
+}
+
+function fingerprint(base: string, ordinal: number) {
+  return createHash("sha256").update(JSON.stringify([base, ordinal])).digest("hex");
+}
+
+function sourceIdentity(row: Pick<LedgerRow, "accountId" | "source" | "sourceId">) {
+  return row.sourceId ? JSON.stringify([row.accountId, row.source, row.sourceId]) : null;
+}
+
+async function changeCount(tx: LedgerWriteTransaction, userId: string) {
+  const [row] = await tx.select({ count: sql<string>`count(*)::text` }).from(changeLog).where(eq(changeLog.userId, userId));
+  return row.count;
+}
+
+export async function previewImport(userId: string, inputs: unknown[]): Promise<PreviewResult> {
+  try {
+    return await writeLedger(async (tx) => {
+      const stored = await tx.select().from(ledgerTransaction).where(eq(ledgerTransaction.userId, userId));
+      const sources = new Set(stored.map(sourceIdentity).filter((id) => id !== null));
+      const fingerprints = new Set(stored.map((row) => row.importFingerprint).filter((id) => id !== null));
+      const legacyCounts = new Map<string, number>();
+      for (const row of stored) {
+        if (row.batchId && !row.importFingerprint) {
+          const base = fingerprintBase(row);
+          legacyCounts.set(base, (legacyCounts.get(base) ?? 0) + 1);
+        }
+      }
+
+      const rows: PreviewRow[] = [];
+      const accepted: Prepared[] = [];
+      const occurrences = new Map<string, number>();
+      for (const input of inputs) {
+        const candidate = input as TransactionInput | null;
+        // Count occurrences from the export order even when a row's other
+        // fields are refused. Repairing a category or line on a later import
+        // must not shift the identities of the subsequent identical rows.
+        let hash: string | null = null;
+        let duplicateFingerprint = false;
+        if (candidate && typeof candidate.accountId === "string" && validDate(candidate.date) &&
+            Number.isSafeInteger(candidate.amountCents) && validText(candidate.payee)) {
+          const base = fingerprintBase(candidate);
+          const ordinal = (occurrences.get(base) ?? 0) + 1;
+          occurrences.set(base, ordinal);
+          hash = fingerprint(base, ordinal);
+          duplicateFingerprint = fingerprints.has(hash) || ordinal <= (legacyCounts.get(base) ?? 0);
+        }
+        const prepared = await prepareTransaction(tx, userId, input as TransactionInput, undefined, true);
+        if (!prepared || "error" in prepared) {
+          rows.push({ status: "refused", reason: prepared?.error ?? "Record not found." });
+          continue;
+        }
+        const id = sourceIdentity(prepared.value);
+        if (!hash) throw new Error("Missing import fingerprint.");
+        if ((id && sources.has(id)) || duplicateFingerprint) {
+          rows.push({ status: "skipped", reason: "Transaction already imported." });
+          continue;
+        }
+        if (id) sources.add(id);
+        fingerprints.add(hash);
+        accepted.push({ ...prepared.value, importFingerprint: hash });
+        rows.push({ status: "added", reason: "Ready to import." });
+      }
+      const previewId = randomUUID();
+      await tx.insert(importPreview).values({
+        id: previewId, userId, changeCount: await changeCount(tx, userId), transactions: accepted,
+      });
+      return { previewId, rows };
+    });
+  } catch {
+    throw new Error("Unable to preview the import.");
+  }
+}
+
+type PreviewSaveResult = BatchCreateResult | { ok: true; batchId: null; transactionIds: [] };
+
+export async function saveImportPreview(userId: string, previewId: string, actor: LedgerActor): Promise<PreviewSaveResult> {
+  return transactionWrite(async (tx) => {
+    const [preview] = await tx.select().from(importPreview)
+      .where(and(eq(importPreview.id, previewId), eq(importPreview.userId, userId)));
+    if (!preview) return null;
+    if (preview.consumed) return { ok: true as const, batchId: null, transactionIds: [] };
+    if (preview.changeCount !== await changeCount(tx, userId)) return { error: "The ledger changed since this preview." };
+    const prepared: Prepared[] = [];
+    for (const input of preview.transactions as Prepared[]) {
+      // Categories can also be changed through existing budget operations.
+      const result = await prepareTransaction(tx, userId, input, undefined, true);
+      if (!result || "error" in result) return result;
+      prepared.push({ ...result.value, importFingerprint: input.importFingerprint });
+    }
+    const result = prepared.length ? await createBatch(tx, userId, actor, prepared) : { ok: true as const, batchId: null, transactionIds: [] as [] };
+    await tx.update(importPreview).set({ consumed: true, transactions: [] }).where(eq(importPreview.id, previewId));
+    return result;
   });
 }
 
