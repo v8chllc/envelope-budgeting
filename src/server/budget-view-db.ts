@@ -19,6 +19,7 @@ export async function getBudgetView(userId: string, today = chicagoToday()) {
     }));
     return {
       today,
+      accountCount: details.accounts.length,
       folders: tree.folders,
       envelopes,
       available: {
@@ -27,6 +28,7 @@ export async function getBudgetView(userId: string, today = chicagoToday()) {
       },
       tags: details.tags.map((item) => ({
         ...item,
+        accountNames: details.accounts.filter((account) => account.tagId === item.tagId).map((account) => account.name),
         sharedCategories: envelopes.filter((category) => category.tagIds.length > 1 && category.tagIds.includes(item.tagId)).map((category) => category.name),
       })),
     };

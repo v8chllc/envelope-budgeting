@@ -63,7 +63,7 @@ async function signInThroughMailpit(page: Page) {
 test("sign in through Mailpit with a seeded key", async ({ page }) => {
   const sessionsBefore = await demoOwnerSessionCount();
   await signInThroughMailpit(page);
-  await expect(page.getByRole("heading", { name: "Cards", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Budget", exact: true })).toBeVisible();
   expect(await demoOwnerSessionCount()).toBeGreaterThan(sessionsBefore);
   await page.context().storageState({ path: "playwright/.auth/user.json" });
 });
@@ -105,7 +105,7 @@ async function visibleKey(page: Page) {
   return key;
 }
 
-test("onboards a keyless owner, replaces the key once, and returns to Cards", async ({ browser }) => {
+test("onboards a keyless owner, replaces the key once, and returns to Budget", async ({ browser }) => {
   await seedWithoutKey();
   const context = await browser.newContext({ baseURL: browserOrigin });
   const page = await context.newPage();
@@ -122,12 +122,12 @@ test("onboards a keyless owner, replaces the key once, and returns to Cards", as
     await page.getByRole("button", { name: "I’ve saved my key" }).click();
     await expect(page.getByRole("heading", { name: "Your key is ready" })).toBeVisible();
     expect(await page.evaluate(() => !document.querySelector("code") && !document.querySelector("pre"))).toBe(true);
-    await page.getByRole("button", { name: "Go to Cards" }).click();
-    await expect(page.getByRole("heading", { name: "Cards", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Go to Budget" }).click();
+    await expect(page.getByRole("heading", { name: "Budget", exact: true })).toBeVisible();
     stage = "onboarding history";
     await page.goBack();
     await expect(page).toHaveURL(browserOrigin + "/");
-    await expect(page.getByRole("heading", { name: "Cards", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Budget", exact: true })).toBeVisible();
 
     stage = "replacement";
     // Make the old credential's dates distinguishable from the replacement.
@@ -182,7 +182,7 @@ test("onboards a keyless owner, replaces the key once, and returns to Cards", as
     await expect(page.getByRole("heading", { name: "MCP key" })).toBeVisible();
     expect(await page.evaluate(() => !document.querySelector("code") && !document.querySelector("pre"))).toBe(true);
     await page.goto("/");
-    await expect(page.getByRole("heading", { name: "Cards", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Budget", exact: true })).toBeVisible();
     await context.storageState({ path: "playwright/.auth/user.json" });
   } catch {
     throw new Error("Keyless onboarding browser journey failed during " + stage + ".");

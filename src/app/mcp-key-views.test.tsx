@@ -58,7 +58,7 @@ it("reveals the newly created key and connection command, copies both, then disc
   await click(button("I’ve saved my key"));
   expect(containsKey()).toBe(false);
   expect(container.querySelector("h1")?.textContent).toBe("Your key is ready");
-  expect(button("Go to Cards")).toBeTruthy();
+  expect(button("Go to Budget")).toBeTruthy();
 });
 
 it("confirms replacements, displays the new key once, and clears it when done", async () => {

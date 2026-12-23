@@ -6,7 +6,7 @@ function card(page: Page, name: string) {
 
 test.describe.serial("seeded Cards journeys", () => {
   test("shows all seeded states and their actions", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/cards");
     const upload = card(page, "Demo Upload");
     await expect(upload.getByRole("cell", { name: "Upload", exact: true })).toBeVisible();
     await expect(upload.getByRole("link", { name: "Upload export" })).toBeVisible();
@@ -27,7 +27,7 @@ test.describe.serial("seeded Cards journeys", () => {
   });
 
   test("takes an upload through Reconcile, Categorize and Split", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/cards");
     await card(page, "Demo Upload").getByRole("link", { name: "Upload export" }).click();
     await page.getByLabel("Current card balance").fill("12.50");
     await page.locator('input[type="file"]').setInputFiles({
@@ -49,7 +49,7 @@ test.describe.serial("seeded Cards journeys", () => {
   });
 
   test("cancels and confirms Reset on a seeded card", async ({ page }) => {
-    await page.goto("/");
+    await page.goto("/cards");
     const row = card(page, "Demo Reconcile");
     await row.getByRole("button", { name: "Reset" }).click();
     await expect(page.getByRole("dialog")).toContainText("Demo Reconcile");

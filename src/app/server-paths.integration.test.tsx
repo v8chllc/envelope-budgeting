@@ -19,6 +19,7 @@ vi.mock("next/headers", () => ({ headers: async () => state.headers }));
 vi.mock("next/navigation", () => ({ redirect: (url: string) => { throw new Error("REDIRECT " + url); }, notFound: () => { throw new Error("NOT_FOUND"); }, useRouter: () => ({ push: () => {}, refresh: () => {} }) }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 import HomePage from "./page";
+import CardsHomePage from "./cards/page";
 import TransactionsPage from "./transactions/page";
 import { addAccount, addTransaction, getAccounts, editTransaction, deleteTransaction, saveBatch, undoBatch, getTransactions, getChangeLog } from "../server/ledger-operations";
 import SignInPage from "./sign-in/page";
@@ -93,7 +94,10 @@ describe.sequential("exported page and sign-out server paths", () => {
   });
   it("renders a real authenticated session and redirects the signed-in sign-in page", async () => {
     await signIn();
-    const html = renderToStaticMarkup(await HomePage());
+    const budget = renderToStaticMarkup(await HomePage());
+    expect(budget).toMatch(/<h1[^>]*>Budget<\/h1>/);
+    expect(budget).toContain("No envelopes yet");
+    const html = renderToStaticMarkup(await CardsHomePage());
     expect(html).toMatch(/<h1[^>]*>Cards<\/h1>/);
     expect(html).not.toContain("Signed in as");
     expect(html).toContain("No cards yet");
@@ -101,6 +105,25 @@ describe.sequential("exported page and sign-out server paths", () => {
     expect(html).toMatch(/href="\/settings\/cards"[^>]*>Add a card<\/a>/);
     expect(html).toContain("Sign out");
     await expect(SignInPage()).rejects.toThrow(/^REDIRECT \/$/);
+  });
+  it("renders only the signed-in owner's Budget data", async () => {
+    await signIn();
+    const ownerId = await fixtureOwnerId();
+    await database.insert(schema.user).values({ id: "other-owner", name: "Other example", email: "other@example.invalid" });
+    await database.insert(schema.envelope).values([
+      { id: "mine", userId: ownerId, name: "Example groceries" },
+      { id: "theirs", userId: "other-owner", name: "Other owner category" },
+    ]);
+    await database.insert(schema.envelopeTarget).values([
+      { envelopeId: "mine", effectiveDate: "2020-01-01", amountCents: 10000, cadence: "goal", startDate: "2020-01-01" },
+      { envelopeId: "theirs", effectiveDate: "2020-01-01", amountCents: 99999, cadence: "goal", startDate: "2020-01-01" },
+    ]);
+    const html = renderToStaticMarkup(await HomePage());
+    expect(html).toContain("Example groceries");
+    expect(html).toContain("$100.00");
+    expect(html).not.toContain("Other owner category");
+    expect(html).not.toContain("$999.99");
+    expect(html).toMatch(/href="\/cards"[^>]*>Cards<\/a>/);
   });
   it("deletes the real session through the exported sign-out action and redirects", async () => {
     await signIn();
@@ -166,7 +189,7 @@ describe.sequential("Cards and Upload server paths", () => {
     expect(await database.select().from(schema.run)).toHaveLength(0);
     form.set("balance", "1,820.35");
     await expect(submitUpload("amex", form)).rejects.toThrow(/^REDIRECT \/cards\/amex\/reconcile$/);
-    expect(revalidatePath).toHaveBeenCalledWith("/");
+    expect(revalidatePath).toHaveBeenCalledWith("/cards");
     expect(revalidatePath).toHaveBeenCalledWith("/cards/amex/reconcile");
     expect(await database.select().from(schema.run)).toMatchObject([{ cardId: "amex", balanceCents: 182035 }]);
     expect(await database.select().from(schema.runRow)).toHaveLength(6);
@@ -186,7 +209,7 @@ describe.sequential("Cards and Upload server paths", () => {
         { id: id + "-closed", runId: id, position: 2, date: "2026-11-14", description: "Synthetic closed", amountCents: 50000 },
       ]);
     }
-    const html = renderToStaticMarkup(await HomePage());
+    const html = renderToStaticMarkup(await CardsHomePage());
     const rows = [...html.matchAll(/<tr class="border-t[^>]*>(.*?)<\/tr>/g)].map((match) => match[1]);
     const text = (value: string) => value.replace(/<[^>]*>/g, "");
     expect(rows.map((row) => text(row.match(/<th[^>]*>(.*?)<\/th>/)![1]))).toEqual(["A Upload", "B Reconcile", "C Categorize", "D Split", "E Done"]);
@@ -255,7 +278,7 @@ describe.sequential("Cards reset server action", () => {
       for (const row of rows) expect(await setRowEnvelope(selected.id, row.id, category.id)).toEqual({ ok: true });
       if (step === "Done") expect(await markRunDone(selected.id, current.id)).toEqual({ ok: true });
     }
-    const html = renderToStaticMarkup(await HomePage());
+    const html = renderToStaticMarkup(await CardsHomePage());
     const rows = [...html.matchAll(/<tr class="border-t[^>]*>(.*?)<\/tr>/g)].map((match) => match[1]);
     expect(rows).toHaveLength(steps.length);
     const expected = [["Upload export"], ["Continue", "Reset"], ["Continue", "Reset"], ["View split", "Upload export", "Reset"], ["View split", "Upload export", "Reset"]];
@@ -293,14 +316,14 @@ describe.sequential("Cards reset server action", () => {
     expect((await pool.query("select distinct user_id as id from payee_mapping")).rows).toEqual(owner);
     vi.mocked(revalidatePath).mockClear();
     expect(await submitReset(selected.id, current.id)).toEqual({ ok: true });
-    expect(revalidatePath).toHaveBeenCalledWith("/");
+    expect(revalidatePath).toHaveBeenCalledWith("/cards");
     expect(await snapshot()).toEqual({
       ...before,
       runs: before.runs.filter((item) => item.id !== current.id),
       rows: before.rows.filter((item) => item.run_id !== current.id),
     });
     expect((await getCardsHome())!.find((item) => item.id === selected.id)).toEqual({ ...selected, run: null });
-    const refreshed = renderToStaticMarkup(await HomePage());
+    const refreshed = renderToStaticMarkup(await CardsHomePage());
     const cleared = [...refreshed.matchAll(/<tr class="border-t[^>]*>(.*?)<\/tr>/g)].map((match) => match[1]).find((row) => row.includes(selected.name))!;
     expect([...cleared.matchAll(/<td[^>]*>(.*?)<\/td>/g)].slice(0, 5).map((match) => match[1].replace(/<[^>]*>/g, ""))).toEqual(["—", "—", "—", "—", "Upload"]);
     expect(cleared).toMatch(/>Upload export<\/a>/);
@@ -498,12 +521,12 @@ describe.sequential("Split server paths", () => {
     expect(html).toContain("Copy all"); expect(html).toContain("Mark entered in Goodbudget");
     expect(html).toMatch(/href="\/cards\/amex\/categorize"[^>]*>Back to categorize<\/a>/);
     expect(await submitMarkEntered("amex", "unknown-run")).toEqual({ kind: "conflict" });
-    await expect(submitMarkEntered("amex", loaded.id)).rejects.toThrow(/^REDIRECT \/$/);
-    expect(revalidatePath).toHaveBeenCalledWith("/"); expect(revalidatePath).toHaveBeenCalledWith("/cards/amex/split");
+    await expect(submitMarkEntered("amex", loaded.id)).rejects.toThrow(/^REDIRECT \/cards$/);
+    expect(revalidatePath).toHaveBeenCalledWith("/cards"); expect(revalidatePath).toHaveBeenCalledWith("/cards/amex/split");
     const done = renderToStaticMarkup(await page("amex"));
     expect(done).not.toContain("Mark entered in Goodbudget");
     expect(done).toContain("Copy all"); expect(done).toContain("Back to categorize"); expect(done).toContain("$58.67");
-    const home = renderToStaticMarkup(await HomePage());
+    const home = renderToStaticMarkup(await CardsHomePage());
     expect(home).toContain("Done"); expect(home).toMatch(/href="\/cards\/amex\/split"[^>]*>View split<\/a>/);
     expect(home).toMatch(/href="\/cards\/amex\/upload"[^>]*>Upload export<\/a>/);
     expect(await submitMarkEntered("amex", loaded.id)).toEqual({ kind: "conflict" });
@@ -597,7 +620,7 @@ describe.sequential("Transactions correction server operations", () => {
 
 it("gates every page through the shared page decision and authorizes credential mutations", async () => {
   const pages = [
-    HomePage, TransactionsPage, SettingsPage, CategoriesPage, CardsPage, MappingsPage, NotesPage, ClaudePage,
+    HomePage, CardsHomePage, TransactionsPage, SettingsPage, CategoriesPage, CardsPage, MappingsPage, NotesPage, ClaudePage,
     () => UploadPage({ params: Promise.resolve({ id: "missing" }) }),
     () => ReconcilePage({ params: Promise.resolve({ id: "missing" }) }),
     () => CategorizePage({ params: Promise.resolve({ id: "missing" }) }),
@@ -620,7 +643,7 @@ it("gates every page through the shared page decision and authorizes credential 
   expect((await createKey()) === null).toBe(true);
   await expect(OnboardingPage()).rejects.toThrow(/^REDIRECT \/$/);
   await expect(SignInPage()).rejects.toThrow(/^REDIRECT \/$/);
-  expect(renderToStaticMarkup(await HomePage())).toContain("No cards yet");
+  expect(renderToStaticMarkup(await HomePage())).toContain("No envelopes yet");
   const settings = renderToStaticMarkup(await ClaudePage());
   expect(settings.includes(created.key)).toBe(false);
   expect(settings).toContain("Not used yet");

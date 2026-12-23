@@ -419,9 +419,9 @@ it("calculates account, cleared, category and Available balances with signed mul
   const view = await getBudgetView("a", "2026-12-21");
   expect(view.available).toEqual({ accountsCents: BigInt(1095), envelopesCents: BigInt(196), availableCents: BigInt(899), untaggedCategories: ["Untagged"] });
   expect(view.tags).toEqual([
-    { tagId: alpha.id, name: "Alpha", accountsCents: BigInt(795), envelopesCents: BigInt(32), availableCents: BigInt(763), sharedCategories: expect.arrayContaining(["Food", "Negative"]) },
-    { tagId: middle.id, name: "Middle", accountsCents: BigInt(0), envelopesCents: BigInt(32), availableCents: BigInt(-32), sharedCategories: expect.arrayContaining(["Food", "Negative"]) },
-    { tagId: zulu.id, name: "Zulu", accountsCents: BigInt(200), envelopesCents: BigInt(32), availableCents: BigInt(168), sharedCategories: expect.arrayContaining(["Food", "Negative"]) },
+    { tagId: alpha.id, name: "Alpha", accountNames: ["Bank"], accountsCents: BigInt(795), envelopesCents: BigInt(32), availableCents: BigInt(763), sharedCategories: expect.arrayContaining(["Food", "Negative"]) },
+    { tagId: middle.id, name: "Middle", accountNames: [], accountsCents: BigInt(0), envelopesCents: BigInt(32), availableCents: BigInt(-32), sharedCategories: expect.arrayContaining(["Food", "Negative"]) },
+    { tagId: zulu.id, name: "Zulu", accountNames: ["Savings"], accountsCents: BigInt(200), envelopesCents: BigInt(32), availableCents: BigInt(168), sharedCategories: expect.arrayContaining(["Food", "Negative"]) },
   ]);
   state.owner = "a";
   expect(await actions.getBalances()).toEqual(expected);

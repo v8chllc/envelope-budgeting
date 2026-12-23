@@ -8,6 +8,6 @@ export async function submitReset(cardId: string, expectedRunId: string) {
   const result = await resetRun(cardId, expectedRunId);
   if (!result) redirect("/sign-in");
   if ("error" in result) return result;
-  revalidatePath("/");
+  revalidatePath("/cards");
   return result;
 }
