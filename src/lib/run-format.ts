@@ -14,6 +14,8 @@ export function uploadDate(date: Date): string {
 }
 
 /** A plain decimal for balance fields and Goodbudget's tab-separated split. */
-export function balanceText(cents: number): string {
-  return `${cents < 0 ? "-" : ""}${Math.floor(Math.abs(cents) / 100)}.${String(Math.abs(cents) % 100).padStart(2, "0")}`;
+export function balanceText(cents: number | bigint): string {
+  const value = BigInt(cents);
+  const absolute = value < BigInt(0) ? -value : value;
+  return `${value < BigInt(0) ? "-" : ""}${absolute / BigInt(100)}.${String(absolute % BigInt(100)).padStart(2, "0")}`;
 }

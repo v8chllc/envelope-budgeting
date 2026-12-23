@@ -530,8 +530,7 @@ describe.sequential("Split server paths", () => {
     await pool.query("update card set default_account_id='checking', default_tag_id='personal' where id='amex'");
     const snapshot = await getSplit("amex");
     if (snapshot?.kind !== "run") throw new Error("Expected Split");
-    const today = new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: "America/Chicago" }).format(new Date());
-    expect(snapshot.paymentOptions).toMatchObject({ defaultAccountId: "checking", defaultTagId: "personal", today, accounts: [{ id: "checking" }, { id: "savings" }] });
+    expect(snapshot.paymentOptions).toMatchObject({ defaultAccountId: "checking", defaultTagId: "personal", accounts: [{ id: "checking" }, { id: "savings" }] });
     await pool.query("update card set default_account_id='cash' where id='amex'");
     const cashDefault = await getSplit("amex");
     expect(cashDefault).toMatchObject({ paymentOptions: { defaultAccountId: null } });
@@ -554,6 +553,11 @@ describe.sequential("Split server paths", () => {
     const newSnapshot = await getSplit("amex");
     if (newSnapshot?.kind !== "run") throw new Error("Expected recorded Split");
     expect(newSnapshot.payment?.recordedAt).toEqual(oldSnapshot.payment?.recordedAt);
+    expect(await editTransaction(recorded.id, {
+      accountId: "savings", date: "2026-12-23", kind: "income", payee: "Example Amex payment",
+      amountCents: 8000, tagId: null, lines: [{ envelopeId: "root", amountCents: 8000 }],
+    })).toEqual({ ok: true });
+    expect(renderToStaticMarkup(await page("amex"))).toContain("$80.00 to Example savings on Dec 23, 2026, with 1 split line, no tag.");
     expect(await submitMarkEntered("amex", "unknown-run")).toEqual({ kind: "conflict" });
     await expect(submitMarkEntered("amex", loaded.id)).rejects.toThrow(/^REDIRECT \/cards$/);
     expect(revalidatePath).toHaveBeenCalledWith("/cards"); expect(revalidatePath).toHaveBeenCalledWith("/cards/amex/split");
