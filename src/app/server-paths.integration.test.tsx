@@ -606,8 +606,11 @@ it("gates every page through the shared page decision and authorizes credential 
   await expect(SignInPage()).rejects.toThrow(/^REDIRECT \/onboarding$/);
   expect(renderToStaticMarkup(await OnboardingPage())).toContain("Connect Claude to your budget");
 
+  vi.mocked(revalidatePath).mockClear();
   const created = await createKey();
   if (!created) throw new Error("Expected key creation");
+  // Onboarding must retain the newly revealed key until its own navigation.
+  expect(revalidatePath).not.toHaveBeenCalled();
   expect(created.origin).toBe("http://localhost:3000");
   expect((await createKey()) === null).toBe(true);
   await expect(OnboardingPage()).rejects.toThrow(/^REDIRECT \/$/);
@@ -618,6 +621,7 @@ it("gates every page through the shared page decision and authorizes credential 
   expect(settings).toContain("Not used yet");
   const replacement = await replaceKey();
   if (!replacement) throw new Error("Expected key replacement");
+  expect(revalidatePath).toHaveBeenCalledWith("/settings/claude");
   expect(replacement.key !== created.key).toBe(true);
   expect(renderToStaticMarkup(await ClaudePage()).includes(replacement.key)).toBe(false);
   state.config = parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "" });

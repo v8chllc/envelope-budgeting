@@ -79,6 +79,19 @@ async function seedWithoutKey() {
   }
 }
 
+async function ageDemoOwnerKey() {
+  const pool = new Pool({ connectionString: localTestDatabaseUrl(process.env.TEST_DATABASE_URL) });
+  try {
+    const result = await pool.query(`
+      UPDATE mcp_key SET created_at = '2000-01-01T00:00:00Z'
+      WHERE user_id = (SELECT id FROM "user" WHERE email = $1)
+    `, [browserEmail]);
+    expect(result.rowCount).toBe(1);
+  } finally {
+    await pool.end();
+  }
+}
+
 async function visibleKey(page: Page) {
   // The key stays in ephemeral test memory. Never include it in matcher diagnostics.
   const key = await page.evaluate(() => document.querySelector("code")?.textContent ?? "");
@@ -109,12 +122,25 @@ test("onboards a keyless owner, replaces the key once, and returns to Cards", as
     await page.getByRole("button", { name: "I’ve saved my key" }).click();
     await expect(page.getByRole("heading", { name: "Your key is ready" })).toBeVisible();
     expect(await page.evaluate(() => !document.querySelector("code") && !document.querySelector("pre"))).toBe(true);
-    await page.getByRole("link", { name: "Go to Cards" }).click();
+    await page.getByRole("button", { name: "Go to Cards" }).click();
+    await expect(page.getByRole("heading", { name: "Cards", exact: true })).toBeVisible();
+    stage = "onboarding history";
+    await page.goBack();
+    await expect(page).toHaveURL(browserOrigin + "/");
     await expect(page.getByRole("heading", { name: "Cards", exact: true })).toBeVisible();
 
     stage = "replacement";
+    // Make the old credential's dates distinguishable from the replacement.
+    await ageDemoOwnerKey();
+    const historyResponse = await fetch(browserOrigin + "/api/mcp", { headers: { Authorization: "Bearer " + first } });
+    expect(historyResponse.status).toBe(405);
     await page.goto("/settings/claude");
     await expect(page.getByRole("heading", { name: "MCP key" })).toBeVisible();
+    expect(await page.getByText("Not used yet", { exact: true }).count()).toBe(0);
+    const oldCreationDate = await page.evaluate(() => {
+      const label = [...document.querySelectorAll("dt")].find(dt => dt.textContent === "Created");
+      return label?.nextElementSibling?.textContent;
+    });
     await page.getByRole("button", { name: "Replace key", exact: true }).click();
     const dialog = page.getByRole("dialog");
     await expect(dialog.getByRole("heading", { name: "Replace your MCP key?" })).toBeVisible();
@@ -127,6 +153,24 @@ test("onboards a keyless owner, replaces the key once, and returns to Cards", as
     expect(replacement !== first).toBe(true);
     await page.getByRole("button", { name: "Done" }).click();
     await expect(page.getByRole("heading", { name: "MCP key" })).toBeVisible();
+    expect(await page.evaluate(() => !document.querySelector("code") && !document.querySelector("pre"))).toBe(true);
+
+    stage = "replacement history";
+    await expect(page.getByText("Not used yet", { exact: true })).toBeVisible();
+    const creationDate = await page.evaluate(() => {
+      const label = [...document.querySelectorAll("dt")].find(dt => dt.textContent === "Created");
+      return label?.nextElementSibling?.textContent;
+    });
+    expect(Boolean(creationDate) && creationDate !== oldCreationDate).toBe(true);
+    await page.getByRole("navigation", { name: "Settings" }).getByRole("link", { name: "Categories" }).click();
+    await expect(page).toHaveURL(browserOrigin + "/settings/categories");
+    await page.goBack();
+    await expect(page.getByRole("heading", { name: "MCP key" })).toBeVisible();
+    await expect(page.getByText("Not used yet", { exact: true })).toBeVisible();
+    expect(await page.evaluate(() => {
+      const label = [...document.querySelectorAll("dt")].find(dt => dt.textContent === "Created");
+      return label?.nextElementSibling?.textContent;
+    }) === creationDate).toBe(true);
     expect(await page.evaluate(() => !document.querySelector("code") && !document.querySelector("pre"))).toBe(true);
 
     stage = "reload";
