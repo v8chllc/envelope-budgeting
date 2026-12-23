@@ -10,9 +10,9 @@ import { alertStyle, fieldStyle, primaryButton, secondaryButton } from "../../..
 import { submitMarkEntered, submitRecordPayment } from "./actions";
 
 type Snapshot = Extract<NonNullable<Awaited<ReturnType<typeof getSplit>>>, { kind: "run" }>;
-type Props = Pick<Snapshot, "card" | "run" | "categories" | "totalCents" | "inLedgerRange" | "paymentOptions" | "payment">;
+type Props = Pick<Snapshot, "card" | "run" | "categories" | "totalCents" | "paymentOptions" | "payment">;
 
-export function Split({ card, run, categories, totalCents, inLedgerRange, paymentOptions, payment }: Props) {
+export function Split({ card, run, categories, totalCents, paymentOptions, payment }: Props) {
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<string>();
@@ -62,7 +62,7 @@ export function Split({ card, run, categories, totalCents, inLedgerRange, paymen
         <p className="mt-4 text-xs text-slate-500">Zero-amount categories are hidden</p>
       </section>
       {payment ? <RecordedPayment payment={payment} /> : paymentOpen && <PaymentForm
-        card={card} runId={run.id} options={paymentOptions} totalCents={totalCents} inLedgerRange={inLedgerRange} lineCount={categories.length}
+        card={card} runId={run.id} options={paymentOptions} totalCents={totalCents} lineCount={categories.length}
         onCancel={() => setPaymentOpen(false)} onRecorded={() => { setPaymentOpen(false); router.refresh(); }}
       />}
     </div>
@@ -74,8 +74,8 @@ export function Split({ card, run, categories, totalCents, inLedgerRange, paymen
   </main>;
 }
 
-function PaymentForm({ card, runId, options, totalCents, inLedgerRange, lineCount, onCancel, onRecorded }: {
-  card: Props["card"]; runId: string; options: Props["paymentOptions"]; totalCents: Props["totalCents"]; inLedgerRange: boolean; lineCount: number;
+function PaymentForm({ card, runId, options, totalCents, lineCount, onCancel, onRecorded }: {
+  card: Props["card"]; runId: string; options: Props["paymentOptions"]; totalCents: number; lineCount: number;
   onCancel: () => void; onRecorded: () => void;
 }) {
   const [accountId, setAccountId] = useState(options.defaultAccountId ?? "");
@@ -85,8 +85,7 @@ function PaymentForm({ card, runId, options, totalCents, inLedgerRange, lineCoun
   const [pending, setPending] = useState(false);
   const saving = useRef(false);
   const unavailable = options.accounts.length === 0 ? "Add a checking or savings account in Settings before recording a payment."
-    : totalCents <= 0 ? "A payment requires a positive split total."
-    : !inLedgerRange ? "A split amount is outside the supported ledger range." : undefined;
+    : totalCents <= 0 ? "A payment requires a positive split total." : undefined;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
