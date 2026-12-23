@@ -78,7 +78,7 @@ async function requiredKey(owner: string) {
 }
 
 async function snapshot(includeKeys = true) {
-  const tables = ["user", "folder", "envelope", "tag", "budget_account", "category_tag", "import_batch", "ledger_transaction", "transaction_line", "change_log", "session", "verification", "rate_limit", "account"];
+  const tables = ["user", "folder", "envelope", "tag", "budget_account", "category_tag", "card", "import_preview", "import_batch", "ledger_transaction", "transaction_line", "change_log", "session", "verification", "rate_limit", "account"];
   if (includeKeys) tables.push("mcp_key");
   return JSON.stringify(await Promise.all(tables.map(async table => (await pool.query(`SELECT * FROM "${table}" ORDER BY 1, 2`)).rows)));
 }
@@ -141,7 +141,7 @@ function json(value: unknown) {
   return JSON.parse(JSON.stringify(value));
 }
 
-it("serves six read-only tools through an SDK client, matching existing operations and the key owner", async () => {
+it("preserves the six original read tools through the SDK client, matching existing operations and the key owner", async () => {
   const a = await requiredKey("a");
   const b = await requiredKey("b");
   const before = await snapshot(false);
@@ -149,10 +149,11 @@ it("serves six read-only tools through an SDK client, matching existing operatio
   const clientB = await connect(b);
   try {
     const tools = (await clientA.listTools()).tools;
-    expect(tools.map(tool => tool.name).sort()).toEqual([
+    const originalReadTools = tools.filter(tool => tool.name.startsWith("get_"));
+    expect(originalReadTools.map(tool => tool.name).sort()).toEqual([
       "get_accounts", "get_balances", "get_batches", "get_categories", "get_tags", "get_transactions",
     ]);
-    expect(tools.every(tool => tool.annotations?.readOnlyHint && !tool.annotations.destructiveHint)).toBe(true);
+    expect(originalReadTools.every(tool => tool.annotations?.readOnlyHint && !tool.annotations.destructiveHint)).toBe(true);
     for (const [owner, client] of [["a", clientA], ["b", clientB]] as const) {
       expect(await data(client, "get_accounts")).toEqual(json(await ledger.getAccounts(owner)));
       expect(await data(client, "get_tags")).toEqual(json(await ledger.getTags(owner)));
@@ -164,7 +165,7 @@ it("serves six read-only tools through an SDK client, matching existing operatio
     }
     const forbiddenOwner = await clientA.callTool({ name: "get_accounts", arguments: { userId: "b" } });
     expect(forbiddenOwner.isError).toBe(true);
-    const unknownTool = await clientA.callTool({ name: "delete_transaction", arguments: { id: "split" } });
+    const unknownTool = await clientA.callTool({ name: "unknown_transaction_tool", arguments: { id: "split" } });
     expect(unknownTool.isError).toBe(true);
     expect(await snapshot(false) === before).toBe(true);
 
@@ -204,6 +205,144 @@ it("applies each transaction filter conjunctively, retaining full matching trans
     }
     const invalidDate = await client.callTool({ name: "get_transactions", arguments: { from: "2026-02-30" } });
     expect(invalidDate.isError).toBe(true);
+  } finally {
+    await client.close();
+  }
+});
+
+async function refused(client: Client, name: string, args: Record<string, unknown>, message: string) {
+  const before = await snapshot(false);
+  const result = await client.callTool({ name, arguments: args });
+  expect(result.isError).toBe(true);
+  expect(result.content).toEqual([{ type: "text", text: message }]);
+  expect(await snapshot(false) === before).toBe(true);
+}
+
+async function expectMcpLogs(owner = "a") {
+  const [{ id: keyId }] = await database.select({ id: schema.mcpKey.id }).from(schema.mcpKey);
+  const logs = await ledger.getChangeLog(owner);
+  expect(logs.length).toBeGreaterThan(0);
+  expect(logs.every((row) => row.actorKind === "mcp" && row.actorId === keyId)).toBe(true);
+}
+
+const importedRow = {
+  accountId: "bank-a", kind: "expense", date: "2026-12-15", payee: "Example bookstore",
+  source: "example-bank", amountCents: -400, lines: [{ envelopeId: "food", amountCents: -400 }],
+};
+
+it("previews, saves, skips overlap and refuses stale previews via independent MCP requests", async () => {
+  const key = await requiredKey("a");
+  const client = await connect(key);
+  try {
+    const before = { transactions: await ledger.getTransactions("a"), logs: await ledger.getChangeLog("a") };
+    const preview = await data(client, "preview_import", {
+      rows: [importedRow, { ...importedRow, amountCents: -500 },
+        { ...importedRow, payee: "Example market", sourceId: "same-id" },
+        { ...importedRow, payee: "Example market", sourceId: "same-id" }, null,
+        { ...importedRow, accountId: "bank-b" }],
+    });
+    expect(preview.rows.map((row: { status: string }) => row.status)).toEqual(["added", "refused", "added", "skipped", "refused", "refused"]);
+    expect(preview.rows.every((row: { reason: string }) => row.reason.length > 0)).toBe(true);
+    expect(await ledger.getTransactions("a")).toEqual(before.transactions);
+    expect(await ledger.getChangeLog("a")).toEqual(before.logs);
+
+    const stale = await data(client, "preview_import", { rows: [importedRow] });
+    // These tool requests have independent transports and no server session.
+    const saved = await data(client, "save_import", { previewId: preview.previewId });
+    expect(saved.transactionIds).toHaveLength(2);
+    expect((await ledger.getTransactions("a")).filter((row) => row.batchId === saved.batchId).map((row) => row.payee).sort())
+      .toEqual(["Example bookstore", "Example market"]);
+    const afterSave = await snapshot(false);
+    expect(await data(client, "save_import", { previewId: preview.previewId })).toEqual({ ok: true, batchId: null, transactionIds: [] });
+    expect(await snapshot(false) === afterSave).toBe(true);
+    await refused(client, "save_import", { previewId: stale.previewId }, "The ledger changed since this preview.");
+    const overlapping = await data(client, "preview_import", { rows: [importedRow] });
+    expect(overlapping.rows[0].status).toBe("skipped");
+    await expectMcpLogs();
+  } finally {
+    await client.close();
+  }
+});
+
+it("undoes a batch, refuses repeat or protected edits, and reconciles cleared balances via MCP", async () => {
+  const client = await connect(await requiredKey("a"));
+  try {
+    expect(await data(client, "check_balance", { accountId: "bank-a", bankBalanceCents: -300 })).toMatchObject({ clearedBalanceCents: 0, differenceCents: 300 });
+    expect(await data(client, "set_transaction_cleared", { id: "split", cleared: true })).toEqual({ ok: true });
+    expect(await data(client, "check_balance", { accountId: "bank-a", bankBalanceCents: -300 })).toMatchObject({ clearedBalanceCents: -300, differenceCents: 0 });
+    await refused(client, "set_transaction_cleared", { id: "other", cleared: true }, "Record not found.");
+    await refused(client, "check_balance", { accountId: "bank-b", bankBalanceCents: 0 }, "Record not found.");
+    expect(await data(client, "undo_batch", { batchId: "batch-a" })).toEqual({ ok: true });
+    expect(await ledger.getTransaction("a", "split")).toBeNull();
+    await refused(client, "undo_batch", { batchId: "batch-a" }, "This batch has already been undone.");
+    const preview = await data(client, "preview_import", { rows: [importedRow] });
+    const saved = await data(client, "save_import", { previewId: preview.previewId });
+    expect(await data(client, "edit_transaction", { id: saved.transactionIds[0], ...importedRow,
+      amountCents: -500, lines: [{ envelopeId: "food", amountCents: -500 }] })).toEqual({ ok: true });
+    await refused(client, "undo_batch", { batchId: saved.batchId }, "This batch cannot be undone because its transactions have changed.");
+    await refused(client, "undo_batch", { batchId: "batch-b" }, "Record not found.");
+    await expectMcpLogs();
+  } finally {
+    await client.close();
+  }
+});
+
+it("enters, edits and deletes transactions, transfers and adjustments through MCP with ledger refusal reasons", async () => {
+  const client = await connect(await requiredKey("a"));
+  try {
+    const entries = [
+      importedRow,
+      { ...importedRow, kind: "transfer", otherAccountId: "cash-a", lines: [] },
+      { ...importedRow, kind: "adjustment", lines: [{ envelopeId: null, amountCents: -400 }] },
+    ];
+    for (const entry of entries) {
+      const { id } = await data(client, "add_transaction", entry);
+      expect(await ledger.getTransaction("a", id)).toMatchObject({ kind: entry.kind, amountCents: -400 });
+      expect(await data(client, "edit_transaction", { id, ...entry, payee: "Example revised" })).toEqual({ ok: true });
+      expect(await ledger.getTransaction("a", id)).toMatchObject({ payee: "Example revised" });
+      expect(await data(client, "delete_transaction", { id })).toEqual({ ok: true });
+      expect(await ledger.getTransaction("a", id)).toBeNull();
+    }
+    await refused(client, "add_transaction", { ...importedRow, amountCents: 100 }, "Transaction lines must sum to the amount.");
+    await refused(client, "add_transaction", { ...importedRow, lines: [{ envelopeId: "travel", amountCents: -400 }] }, "Record not found.");
+    await refused(client, "edit_transaction", { id: "other", ...importedRow }, "Record not found.");
+    await refused(client, "delete_transaction", { id: "other" }, "Record not found.");
+    await expectMcpLogs();
+  } finally {
+    await client.close();
+  }
+});
+
+it("sets up accounts, tags, assignments and card defaults through MCP with owner checks", async () => {
+  await database.insert(schema.card).values([
+    { id: "card-a", name: "Example A", format: "amex", userId: "a" },
+    { id: "card-b", name: "Example B", format: "amex", userId: "b" },
+    { id: "card-ownerless", name: "Example legacy", format: "amex" },
+  ]);
+  const client = await connect(await requiredKey("a"));
+  try {
+    expect(await data(client, "add_tag", { name: "Example added" })).toEqual({ ok: true });
+    const tag = (await ledger.getTags("a")).find((row) => row.name === "Example added")!;
+    expect(await data(client, "edit_tag", { id: tag.id, name: "Example changed" })).toEqual({ ok: true });
+    expect(await data(client, "add_account", { name: "Example savings", kind: "savings", tagId: tag.id })).toEqual({ ok: true });
+    const account = (await ledger.getAccounts("a")).find((row) => row.name === "Example savings")!;
+    expect(await data(client, "edit_account", { id: account.id, name: "Example renamed", kind: "savings" })).toEqual({ ok: true });
+    expect(await data(client, "set_account_tag", { id: account.id, tagId: null })).toEqual({ ok: true });
+    expect(await data(client, "set_category_tag", { envelopeId: "food", tagId: tag.id, assigned: true })).toEqual({ ok: true });
+    expect(await ledger.getCategoryTags("a")).toContainEqual({ envelopeId: "food", tagId: tag.id });
+    expect(await data(client, "set_card_defaults", { id: "card-a", accountId: account.id, tagId: tag.id })).toEqual({ ok: true });
+    expect(await ledger.getCardDefaults("a", "card-a")).toEqual({ accountId: account.id, tagId: tag.id });
+    await refused(client, "add_account", { name: " ", kind: "checking" }, "Enter a name.");
+    await refused(client, "set_category_tag", { envelopeId: "travel", tagId: tag.id, assigned: true }, "Record not found.");
+    for (const id of ["card-b", "card-ownerless"]) {
+      await refused(client, "set_card_defaults", { id, accountId: account.id, tagId: tag.id }, "Record not found.");
+    }
+    await refused(client, "set_card_defaults", { id: "card-a", accountId: "bank-b", tagId: null }, "Record not found.");
+    expect(await data(client, "set_card_defaults", { id: "card-a", accountId: null, tagId: null })).toEqual({ ok: true });
+    expect(await data(client, "delete_account", { id: account.id })).toEqual({ ok: true });
+    expect(await data(client, "delete_tag", { id: tag.id })).toEqual({ ok: true });
+    expect(await ledger.getCategoryTags("a")).toEqual([]);
+    await expectMcpLogs();
   } finally {
     await client.close();
   }
