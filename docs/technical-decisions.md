@@ -44,9 +44,13 @@ fixed failure fields and never include an address, URL, token, provider error or
 secret. Better Auth's general logger and Next's development request logging are
 disabled to prevent sensitive query strings from reaching logs.
 
-Every page reads the session on the server. Anonymous or invalid sessions
-redirect from `/` and the Settings and Upload pages to `/sign-in`; signed-in
-visitors go from `/sign-in` to `/`. Settings and run operations also validate
+Every page takes its access decision on the server from one shared function,
+`getPageAccess` in `src/server/page-access.ts`, before reading page data.
+Without an allowed session, pages redirect to `/sign-in`. A signed-in user
+without an MCP key is redirected to `/onboarding`; with a key, `/sign-in` and
+`/onboarding` go to `/`. The MCP key is stored only as a SHA-256 hash and is a
+bearer credential for `/api/mcp` only; it grants no page access. Settings and
+run operations also validate
 the session and current allowlist before reading or changing budgeting data. Sign-out deletes the session through Better Auth, clears its
 cookie and returns to `/sign-in`. Server checks protect the data boundary;
 client state controls the presentation of sign-in and Settings forms.
