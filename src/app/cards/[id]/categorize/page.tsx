@@ -1,11 +1,11 @@
 import { notFound, redirect } from "next/navigation";
-import { getCurrentSession } from "@/server/session";
+import { getPageAccess } from "@/server/page-access";
 import { getCategorize } from "@/server/run-operations";
 import { TopBar } from "../../../top-bar";
 import { Categorize } from "./categorize-view";
 
 export default async function CategorizePage({ params }: { params: Promise<{ id: string }> }) {
-  if (!await getCurrentSession()) redirect("/sign-in");
+  await getPageAccess();
   const { id } = await params;
   const snapshot = await getCategorize(id);
   if (!snapshot) redirect("/sign-in");

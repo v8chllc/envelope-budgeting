@@ -1,11 +1,11 @@
 import { notFound, redirect } from "next/navigation";
-import { getCurrentSession } from "@/server/session";
+import { getPageAccess } from "@/server/page-access";
 import { getSplit } from "@/server/run-operations";
 import { TopBar } from "../../../top-bar";
 import { Split } from "./split-view";
 
 export default async function SplitPage({ params }: { params: Promise<{ id: string }> }) {
-  if (!await getCurrentSession()) redirect("/sign-in");
+  await getPageAccess();
   const { id } = await params;
   const snapshot = await getSplit(id);
   if (!snapshot) redirect("/sign-in");

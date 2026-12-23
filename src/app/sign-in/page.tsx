@@ -1,9 +1,8 @@
-import { redirect } from "next/navigation";
-import { getCurrentSession } from "@/server/session";
+import { getPageAccess } from "@/server/page-access";
 import { SignInForm } from "./sign-in-form";
 
 export default async function SignInPage() {
-  if (await getCurrentSession()) redirect("/");
+  await getPageAccess("sign-in");
   return (
     <main className="flex min-h-screen flex-col items-center justify-center px-5 py-16">
       <div className="mb-8 flex items-center gap-3">

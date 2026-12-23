@@ -1,11 +1,11 @@
 import { notFound, redirect } from "next/navigation";
-import { getCurrentSession } from "@/server/session";
+import { getPageAccess } from "@/server/page-access";
 import { getCards } from "@/server/budget-operations";
 import { TopBar } from "../../../top-bar";
 import { Upload } from "./upload-view";
 
 export default async function UploadPage({ params }: { params: Promise<{ id: string }> }) {
-  if (!await getCurrentSession()) redirect("/sign-in");
+  await getPageAccess();
   const cards = await getCards();
   if (!cards) redirect("/sign-in");
   const { id } = await params;

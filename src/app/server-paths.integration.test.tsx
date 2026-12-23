@@ -7,6 +7,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { localTestDatabaseUrl } from "../../tests/support/local-test-db";
 import * as schema from "../db/schema";
 import { createAuthOptions } from "../server/auth-options";
+import { createMcpKey } from "../server/mcp-keys-db";
 import { parseServerConfig } from "../server/config";
 
 const state = vi.hoisted(() => ({ auth: undefined as unknown, config: undefined as unknown, headers: new Headers() }));
@@ -21,6 +22,14 @@ import HomePage from "./page";
 import TransactionsPage from "./transactions/page";
 import { addAccount, addTransaction, getAccounts, editTransaction, deleteTransaction, saveBatch, undoBatch, getTransactions, getChangeLog } from "../server/ledger-operations";
 import SignInPage from "./sign-in/page";
+import OnboardingPage from "./onboarding/page";
+import ClaudePage from "./settings/claude/page";
+import SettingsPage from "./settings/page";
+import CategoriesPage from "./settings/categories/page";
+import CardsPage from "./settings/cards/page";
+import MappingsPage from "./settings/mappings/page";
+import NotesPage from "./settings/notes/page";
+import { createKey, replaceKey } from "./mcp-key-actions";
 import { signOut } from "./sign-out";
 import SplitPage from "./cards/[id]/split/page";
 import { submitMarkEntered } from "./cards/[id]/split/actions";
@@ -52,7 +61,7 @@ beforeEach(async () => {
   state.headers = new Headers(); state.config = config; links.length = 0;
 });
 afterAll(async () => { await pool.end(); });
-async function signIn() {
+async function signIn(withKey = true) {
   const request = new Request("http://localhost:3000/api/auth/sign-in/magic-link", {
     method: "POST", headers: { "content-type": "application/json", origin: "http://localhost:3000", "x-forwarded-for": "192.0.2.70" },
     body: JSON.stringify({ email: "owner@example.invalid", callbackURL: "/" }),
@@ -62,6 +71,10 @@ async function signIn() {
   const cookie = response.headers.getSetCookie().find((entry) => entry.startsWith("better-auth.session_token="));
   expect(cookie).toBeTruthy();
   state.headers = new Headers({ cookie: cookie!.split(";")[0], origin: "http://localhost:3000" });
+  if (withKey) {
+    const session = await auth.api.getSession({ headers: state.headers });
+    if (!session || !await createMcpKey(session.user.id)) throw new Error("Unable to provision test credential");
+  }
 }
 describe.sequential("exported page and sign-out server paths", () => {
   it("redirects anonymous and invalid-cookie home requests to sign-in", async () => {
@@ -575,4 +588,40 @@ describe.sequential("Transactions correction server operations", () => {
     expect(await getTransactions()).toEqual(before);
     expect(await getChangeLog()).toEqual(log);
   });
+});
+
+it("gates every page through the shared page decision and authorizes credential mutations", async () => {
+  const pages = [
+    HomePage, TransactionsPage, SettingsPage, CategoriesPage, CardsPage, MappingsPage, NotesPage, ClaudePage,
+    () => UploadPage({ params: Promise.resolve({ id: "missing" }) }),
+    () => ReconcilePage({ params: Promise.resolve({ id: "missing" }) }),
+    () => CategorizePage({ params: Promise.resolve({ id: "missing" }) }),
+    () => SplitPage({ params: Promise.resolve({ id: "missing" }) }),
+  ];
+  for (const page of [...pages, OnboardingPage]) await expect(page()).rejects.toThrow(/^REDIRECT \/sign-in$/);
+  await expect(createKey()).rejects.toThrow(/^REDIRECT \/sign-in$/);
+  await expect(replaceKey()).rejects.toThrow(/^REDIRECT \/sign-in$/);
+  await signIn(false);
+  for (const page of pages) await expect(page()).rejects.toThrow(/^REDIRECT \/onboarding$/);
+  await expect(SignInPage()).rejects.toThrow(/^REDIRECT \/onboarding$/);
+  expect(renderToStaticMarkup(await OnboardingPage())).toContain("Connect Claude to your budget");
+
+  const created = await createKey();
+  if (!created) throw new Error("Expected key creation");
+  expect(created.origin).toBe("http://localhost:3000");
+  expect((await createKey()) === null).toBe(true);
+  await expect(OnboardingPage()).rejects.toThrow(/^REDIRECT \/$/);
+  await expect(SignInPage()).rejects.toThrow(/^REDIRECT \/$/);
+  expect(renderToStaticMarkup(await HomePage())).toContain("No cards yet");
+  const settings = renderToStaticMarkup(await ClaudePage());
+  expect(settings.includes(created.key)).toBe(false);
+  expect(settings).toContain("Not used yet");
+  const replacement = await replaceKey();
+  if (!replacement) throw new Error("Expected key replacement");
+  expect(replacement.key !== created.key).toBe(true);
+  expect(renderToStaticMarkup(await ClaudePage()).includes(replacement.key)).toBe(false);
+  state.config = parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "" });
+  for (const page of [...pages, OnboardingPage]) await expect(page()).rejects.toThrow(/^REDIRECT \/sign-in$/);
+  await expect(createKey()).rejects.toThrow(/^REDIRECT \/sign-in$/);
+  await expect(replaceKey()).rejects.toThrow(/^REDIRECT \/sign-in$/);
 });

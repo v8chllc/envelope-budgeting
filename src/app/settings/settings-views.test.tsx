@@ -30,12 +30,13 @@ describe("Settings rendering", () => {
     expect(bar).toMatch(/href="\/"[^>]*>Cards<\/a>/);
     expect(bar).toMatch(/href="\/settings\/categories"[^>]*>Settings<\/a>/);
     expect(bar).toMatch(/<button[^>]*>Sign out<\/button>/);
-    for (const tab of ["categories", "cards", "mappings", "notes"] as const) {
+    for (const tab of ["categories", "cards", "mappings", "notes", "claude"] as const) {
       const html = renderToStaticMarkup(<SettingsFrame tab={tab}>Content</SettingsFrame>);
       expect(html).toMatch(/<h1[^>]*>Settings<\/h1>/);
       expect(html).toContain('aria-label="Settings"');
       expect(html).toMatch(/href="\/settings\/categories"[^>]*>Categories<\/a>/);
       expect(html).toMatch(/href="\/settings\/cards"[^>]*>Cards<\/a>/);
+      expect(html).toMatch(/href="\/settings\/claude"[^>]*>Claude<\/a>/);
       expect(html).toMatch(new RegExp(`<a(?=[^>]*href="/settings/${tab}")(?=[^>]*aria-current="page")[^>]*>`));
     }
   });

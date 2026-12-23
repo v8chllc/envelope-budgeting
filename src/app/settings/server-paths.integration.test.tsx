@@ -6,6 +6,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { localTestDatabaseUrl } from "../../../tests/support/local-test-db";
 import * as schema from "../../db/schema";
 import { createAuthOptions } from "../../server/auth-options";
+import { createMcpKey } from "../../server/mcp-keys-db";
 import { parseServerConfig } from "../../server/config";
 
 const state = vi.hoisted(() => ({ auth: undefined as unknown, config: undefined as unknown, headers: new Headers() }));
@@ -22,6 +23,7 @@ import CategoriesPage from "./categories/page";
 import CardsPage from "./cards/page";
 import MappingsPage from "./mappings/page";
 import NotesPage from "./notes/page";
+import ClaudePage from "./claude/page";
 import { addNote, deleteMapping, deleteNote, editMapping, editNote, getMappings, getNotes } from "@/server/category-rules";
 import { loadRun, setRowOpen, setRowEnvelope } from "@/server/run-operations";
 import { addCard, addEnvelope, addFolder, deleteEnvelope, getBudgetTree, getCards } from "@/server/budget-operations";
@@ -44,7 +46,7 @@ beforeEach(async () => {
   state.headers = new Headers(); state.config = config; links.length = 0;
 });
 afterAll(async () => { await pool.end(); });
-async function signIn() {
+async function signIn(withKey = true) {
   const request = new Request("http://localhost:3000/api/auth/sign-in/magic-link", {
     method: "POST", headers: { "content-type": "application/json", origin: "http://localhost:3000", "x-forwarded-for": "192.0.2.70" },
     body: JSON.stringify({ email: "owner@example.invalid", callbackURL: "/" }),
@@ -54,6 +56,10 @@ async function signIn() {
   const cookie = response.headers.getSetCookie().find((entry) => entry.startsWith("better-auth.session_token="));
   expect(cookie).toBeTruthy();
   state.headers = new Headers({ cookie: cookie!.split(";")[0], origin: "http://localhost:3000" });
+  if (withKey) {
+    const session = await auth.api.getSession({ headers: state.headers });
+    if (!session || !await createMcpKey(session.user.id)) throw new Error("Unable to provision test credential");
+  }
 }
 describe.sequential("Settings exported page paths", () => {
   it.each(["anonymous", "invalid", "expired", "removed"])("gates every Settings page for a %s session", async (mode) => {
@@ -61,7 +67,7 @@ describe.sequential("Settings exported page paths", () => {
     if (mode === "invalid") state.headers = new Headers({ cookie: "better-auth.session_token=invalid" });
     if (mode === "expired") await pool.query('update "session" set expires_at = now() - interval \'1 day\'');
     if (mode === "removed") state.config = parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "" });
-    for (const page of [SettingsPage, CategoriesPage, CardsPage, MappingsPage, NotesPage]) await expect(page()).rejects.toThrow(/^REDIRECT \/sign-in$/);
+    for (const page of [SettingsPage, CategoriesPage, CardsPage, MappingsPage, NotesPage, ClaudePage]) await expect(page()).rejects.toThrow(/^REDIRECT \/sign-in$/);
     await database.insert(schema.envelope).values({ id: "category", name: "Example" });
     await database.insert(schema.payeeMapping).values({ id: "mapping", text: "Synthetic payee", envelopeId: "category" });
     await database.insert(schema.transactionNote).values({ id: "note", text: "Synthetic payee", envelopeId: "category", amountCents: 1000, date: "2026-11-13" });
