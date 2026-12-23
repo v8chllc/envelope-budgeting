@@ -4,10 +4,10 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "node -e \"for (const dir of ['.next/types', '.next/dev/types']) require('node:fs').rmSync(dir, { recursive: true, force: true })\" && next build",
     "start": "next start",
     "lint": "eslint",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node -e \"for (const dir of ['.next/types', '.next/dev/types']) require('node:fs').rmSync(dir, { recursive: true, force: true })\" && next typegen && tsc --noEmit",
     "test": "vitest run --exclude \"**/*.integration.test.{ts,tsx}\"",
     "test:integration": "vitest run --no-file-parallelism .integration.test",
     "db:generate": "drizzle-kit generate",
