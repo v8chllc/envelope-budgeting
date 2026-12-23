@@ -134,7 +134,7 @@ describe.sequential("category seed command", () => {
     expect(await snapshot()).toEqual([[], []]);
   });
   it.each(["folder", "envelope"])("refuses existing %s rows and preserves both tables", async (table) => {
-    await pool.query(`insert into ${table} (id, name) values ('existing', 'Synthetic')`);
+    await pool.query(`insert into ${table} (id, name, user_id) values ('existing', 'Synthetic', 'category-seed-owner')`);
     const before = await snapshot();
     expect(await run(fixture)).toEqual({ code: 1, stdout: "", stderr: "Refusing to seed: folders or categories already exist.\n" });
     expect(await snapshot()).toEqual(before);
@@ -144,7 +144,7 @@ describe.sequential("category seed command", () => {
     expect(await snapshot()).toEqual([[], []]);
   });
   it("checks for existing folders during dry-run", async () => {
-    await pool.query("insert into folder (id, name) values ('existing', 'Synthetic')");
+    await pool.query("insert into folder (id, name, user_id) values ('existing', 'Synthetic', 'category-seed-owner')");
     const before = await snapshot();
     expect(await run(fixture, true)).toEqual({ code: 1, stdout: "", stderr: "Refusing to seed: folders or categories already exist.\n" });
     expect(await snapshot()).toEqual(before);

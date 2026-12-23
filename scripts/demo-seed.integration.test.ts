@@ -138,7 +138,7 @@ it("replaces the budget with the same synthetic data and all four card states on
   expect((await pool.query("select count(*)::int as count from import_batch")).rows).toEqual([{ count: 1 }]);
   expect((await pool.query("select count(*)::int as count from ledger_transaction where batch_id is not null")).rows).toEqual([{ count: 3 }]);
   expect((await pool.query("select count(*)::int as count from change_log")).rows[0].count).toBeGreaterThan(0);
-  await pool.query("insert into card (id, name, format) values ('extra', 'Example extra', 'amex')");
+  await pool.query(`insert into card (id, name, format, user_id) select 'extra', 'Example extra', 'amex', id from "user" where email = 'owner@example.invalid'`);
   expect(await seed({ PGHOST: "invalid", PGDATABASE: "wrong", PGPORT: "1" })).toEqual({ code: 0, stderr: "" });
   expect(await snapshot()).toEqual(first);
 });

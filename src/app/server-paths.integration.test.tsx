@@ -61,6 +61,11 @@ beforeEach(async () => {
   state.headers = new Headers(); state.config = config; links.length = 0;
 });
 afterAll(async () => { await pool.end(); });
+async function fixtureOwnerId(): Promise<string> {
+  const { rows } = await pool.query<{ id: string }>('select id from "user" where email = $1', ["owner@example.invalid"]);
+  if (rows.length !== 1) throw new Error("Expected one fixture owner");
+  return rows[0].id;
+}
 async function signIn(withKey = true) {
   const request = new Request("http://localhost:3000/api/auth/sign-in/magic-link", {
     method: "POST", headers: { "content-type": "application/json", origin: "http://localhost:3000", "x-forwarded-for": "192.0.2.70" },
@@ -142,7 +147,7 @@ describe.sequential("Cards and Upload server paths", () => {
   it("returns 404 for an unknown card and renders all card choices for a known one", async () => {
     await signIn();
     await expect(uploadPage("missing")).rejects.toThrow(/^NOT_FOUND$/);
-    await database.insert(schema.card).values([{ id: "amex", name: "Example Amex", format: "amex" }, { id: "chase", name: "Example Chase", format: "chase" }]);
+    await database.insert(schema.card).values([{ userId: await fixtureOwnerId(), id: "amex", name: "Example Amex", format: "amex" }, { userId: await fixtureOwnerId(), id: "chase", name: "Example Chase", format: "chase" }]);
     const html = renderToStaticMarkup(await uploadPage("amex"));
     expect(html).toContain("Example Amex: upload export");
     expect(html).toMatch(/<option value="amex" selected="">Example Amex<\/option>/);
@@ -153,7 +158,7 @@ describe.sequential("Cards and Upload server paths", () => {
 
   it("loads the original file through the page action, reports validation and redirects to Reconcile on success", async () => {
     await signIn();
-    await database.insert(schema.card).values({ id: "amex", name: "Example Amex", format: "amex" });
+    await database.insert(schema.card).values({ userId: await fixtureOwnerId(), id: "amex", name: "Example Amex", format: "amex" });
     const form = new FormData();
     form.set("balance", "unreadable");
     form.set("file", new File([readFileSync("tests/fixtures/amex-platinum.csv", "utf8")], "synthetic.csv"));
@@ -171,9 +176,9 @@ describe.sequential("Cards and Upload server paths", () => {
 
   it("renders each card's figures, pinned dates and money, step and appropriate upload or Continue link", async () => {
     await signIn();
-    await database.insert(schema.envelope).values({ id: "category", name: "Example" });
+    await database.insert(schema.envelope).values({ userId: await fixtureOwnerId(), id: "category", name: "Example" });
     for (const [id, name] of [["done", "E Done"], ["split", "D Split"], ["reconcile", "B Reconcile"], ["upload", "A Upload"], ["categorize", "C Categorize"]]) {
-      await database.insert(schema.card).values({ id, name, format: "amex" });
+      await database.insert(schema.card).values({ userId: await fixtureOwnerId(), id, name, format: "amex" });
       if (id === "upload") continue;
       await database.insert(schema.run).values({ id, cardId: id, uploadedAt: new Date("2026-11-15T02:00:00Z"), balanceCents: id === "reconcile" ? 124018 : 1000, doneAt: id === "done" ? new Date("2026-11-15T02:00:00Z") : null });
       await database.insert(schema.runRow).values([
@@ -356,12 +361,12 @@ describe.sequential("Reconcile server paths", () => {
   it("returns 404 for an unknown card and redirects a card without a run to Upload", async () => {
     await signIn();
     await expect(page("missing")).rejects.toThrow(/^NOT_FOUND$/);
-    await database.insert(schema.card).values({ id: "amex", name: "Example Amex", format: "amex" });
+    await database.insert(schema.card).values({ userId: await fixtureOwnerId(), id: "amex", name: "Example Amex", format: "amex" });
     await expect(page("amex")).rejects.toThrow(/^REDIRECT \/cards\/amex\/upload$/);
   });
   it("renders the loaded 23-row run in date and position order with saved ticks and figures", async () => {
     await signIn();
-    await database.insert(schema.card).values({ id: "amex", name: "Example Amex", format: "amex" });
+    await database.insert(schema.card).values({ userId: await fixtureOwnerId(), id: "amex", name: "Example Amex", format: "amex" });
     const form = new FormData(); form.set("balance", "486.90");
     const dates = ["11/14/2026", "11/16/2026", "11/15/2026", "11/16/2026"];
     form.set("file", new File(["Date,Description,Amount\n" + Array.from({ length: 23 }, (_, i) => `${dates[i % dates.length]},Example merchant ${i},${i === 3 ? "-25.45" : "10.00"}`).join("\n")], "synthetic.csv"));
@@ -409,13 +414,13 @@ describe.sequential("Categorize server paths", () => {
   it("returns 404 for an unknown Categorize card and redirects a card without a run to Upload", async () => {
     await signIn();
     await expect(page("missing")).rejects.toThrow(/^NOT_FOUND$/);
-    await database.insert(schema.card).values({ id: "amex", name: "Example Amex", format: "amex" });
+    await database.insert(schema.card).values({ userId: await fixtureOwnerId(), id: "amex", name: "Example Amex", format: "amex" });
     await expect(page("amex")).rejects.toThrow(/^REDIRECT \/cards\/amex\/upload$/);
   });
   it("redirects unreconciled runs and renders only ordered open rows with the saved category count", async () => {
     await signIn();
-    await database.insert(schema.card).values({ id: "amex", name: "Example Amex", format: "amex" });
-    await database.insert(schema.envelope).values({ id: "category", name: "Example category" });
+    await database.insert(schema.card).values({ userId: await fixtureOwnerId(), id: "amex", name: "Example Amex", format: "amex" });
+    await database.insert(schema.envelope).values({ userId: await fixtureOwnerId(), id: "category", name: "Example category" });
     const form = new FormData(); form.set("balance", "10");
     form.set("file", new File(["Date,Description,Amount\n11/14/2026,Example earlier,10.00\n11/15/2026,Example later first,-2.50\n11/15/2026,Example later second,3.00\n11/16/2026,Example closed,500.00"], "synthetic.csv"));
     expect(await loadRun("amex", form)).toEqual({ ok: true });
@@ -457,15 +462,15 @@ describe.sequential("Split server paths", () => {
   it("returns 404 for an unknown Split card and redirects a card without a run to Upload", async () => {
     await signIn();
     await expect(page("missing")).rejects.toThrow(/^NOT_FOUND$/);
-    await database.insert(schema.card).values({ id: "amex", name: "Example Amex", format: "amex" });
+    await database.insert(schema.card).values({ userId: await fixtureOwnerId(), id: "amex", name: "Example Amex", format: "amex" });
     await expect(page("amex")).rejects.toThrow(/^REDIRECT \/cards\/amex\/upload$/);
   });
   it("guards steps, renders exact tree-ordered nonzero totals and completes the rendered current run", async () => {
     await signIn();
-    await database.insert(schema.card).values({ id: "amex", name: "Example Amex", format: "amex" });
-    await database.insert(schema.folder).values({ id: "food", name: "Food" });
+    await database.insert(schema.card).values({ userId: await fixtureOwnerId(), id: "amex", name: "Example Amex", format: "amex" });
+    await database.insert(schema.folder).values({ userId: await fixtureOwnerId(), id: "food", name: "Food" });
     await database.insert(schema.envelope).values([
-      { id: "root", name: "Allowance" }, { id: "negative", name: "Dining", folderId: "food" }, { id: "zero", name: "Zero", folderId: "food" },
+      { userId: await fixtureOwnerId(), id: "root", name: "Allowance" }, { userId: await fixtureOwnerId(), id: "negative", name: "Dining", folderId: "food" }, { userId: await fixtureOwnerId(), id: "zero", name: "Zero", folderId: "food" },
     ]);
     const form = new FormData(); form.set("balance", "58.67");
     form.set("file", new File(["Date,Description,Amount\n11/01/2026,Example allowance,84.12\n11/03/2026,Example refund,-25.45\n11/02/2026,Example debit,10.00\n11/02/2026,Example credit,-10.00\n11/04/2026,Example excluded,999.00"], "synthetic.csv"));

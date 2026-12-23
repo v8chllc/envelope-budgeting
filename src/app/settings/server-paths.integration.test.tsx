@@ -68,9 +68,10 @@ describe.sequential("Settings exported page paths", () => {
     if (mode === "expired") await pool.query('update "session" set expires_at = now() - interval \'1 day\'');
     if (mode === "removed") state.config = parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "" });
     for (const page of [SettingsPage, CategoriesPage, CardsPage, MappingsPage, NotesPage, ClaudePage]) await expect(page()).rejects.toThrow(/^REDIRECT \/sign-in$/);
-    await database.insert(schema.envelope).values({ id: "category", name: "Example" });
-    await database.insert(schema.payeeMapping).values({ id: "mapping", text: "Synthetic payee", envelopeId: "category" });
-    await database.insert(schema.transactionNote).values({ id: "note", text: "Synthetic payee", envelopeId: "category", amountCents: 1000, date: "2026-11-13" });
+    await pool.query(`insert into "user" (id, name, email) values ('fixture-owner', 'Fixture', 'fixture@example.invalid')`);
+    await database.insert(schema.envelope).values({ userId: "fixture-owner", id: "category", name: "Example" });
+    await database.insert(schema.payeeMapping).values({ userId: "fixture-owner", id: "mapping", text: "Synthetic payee", envelopeId: "category" });
+    await database.insert(schema.transactionNote).values({ userId: "fixture-owner", id: "note", text: "Synthetic payee", envelopeId: "category", amountCents: 1000, date: "2026-11-13" });
     const beforeMappings = await database.select().from(schema.payeeMapping);
     const beforeNotes = await database.select().from(schema.transactionNote);
     const input = { text: "Changed", envelopeId: "category", amount: "1.00", date: "2026-12-01" };

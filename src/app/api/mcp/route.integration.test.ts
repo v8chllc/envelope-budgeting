@@ -323,7 +323,6 @@ it("sets up accounts, tags, assignments and card defaults through MCP with owner
   await database.insert(schema.card).values([
     { id: "card-a", name: "Example A", format: "amex", userId: "a" },
     { id: "card-b", name: "Example B", format: "amex", userId: "b" },
-    { id: "card-ownerless", name: "Example legacy", format: "amex" },
   ]);
   const client = await connect(await requiredKey("a"));
   try {
@@ -340,7 +339,7 @@ it("sets up accounts, tags, assignments and card defaults through MCP with owner
     expect(await ledger.getCardDefaults("a", "card-a")).toEqual({ accountId: account.id, tagId: tag.id });
     await refused(client, "add_account", { name: " ", kind: "checking" }, "Enter a name.");
     await refused(client, "set_category_tag", { envelopeId: "travel", tagId: tag.id, assigned: true }, "Record not found.");
-    for (const id of ["card-b", "card-ownerless"]) {
+    for (const id of ["card-b"]) {
       await refused(client, "set_card_defaults", { id, accountId: account.id, tagId: tag.id }, "Record not found.");
     }
     await refused(client, "set_card_defaults", { id: "card-a", accountId: "bank-b", tagId: null }, "Record not found.");

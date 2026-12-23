@@ -86,8 +86,8 @@ it("writes audit records atomically and refuses modification of the append-only 
 });
 
 it("accepts prior deployment card and category insert/delete shapes", async () => {
-  await pool.query("insert into card (id, name, format) values ('card', 'Example', 'amex')");
-  await pool.query("insert into envelope (id, name) values ('category', 'Example')");
+  await pool.query("insert into card (id, name, format, user_id) values ('card', 'Example', 'amex', 'a')");
+  await pool.query("insert into envelope (id, name, user_id) values ('category', 'Example', 'a')");
   expect((await pool.query("select default_account_id, default_tag_id from card")).rows).toEqual([{ default_account_id: null, default_tag_id: null }]);
   await pool.query("delete from card where id = 'card'; delete from envelope where id = 'category'");
 });
