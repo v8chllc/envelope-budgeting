@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
-import { getCurrentSession } from "@/server/session";
+import { getPageAccess } from "@/server/page-access";
 
 export default async function SettingsPage() {
-  if (!await getCurrentSession()) redirect("/sign-in");
+  await getPageAccess();
   redirect("/settings/categories");
 }

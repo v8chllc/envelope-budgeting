@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import { envelopePath } from "@/lib/budget-tree";
-import { getCurrentSession } from "@/server/session";
+import { getPageAccess } from "@/server/page-access";
 import { getBudgetTree } from "@/server/budget-operations";
 import { getAccounts, getBatches, getTags, getTransactions, getChangeLog } from "@/server/ledger-operations";
 import { protectedChange } from "@/server/ledger-operations-db";
@@ -8,7 +8,7 @@ import { TopBar } from "../top-bar";
 import { TransactionsView } from "./transactions-view";
 
 export default async function TransactionsPage() {
-  if (!await getCurrentSession()) redirect("/sign-in");
+  await getPageAccess();
   const [accounts, tags, transactions, batches, tree, changes] = await Promise.all([
     getAccounts(), getTags(), getTransactions(), getBatches(), getBudgetTree(), getChangeLog(),
   ]);
