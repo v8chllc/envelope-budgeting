@@ -2,7 +2,7 @@
 
 A personal envelope-budgeting web app.
 
-The app provides magic-link sign-in, MCP key onboarding, read-only MCP access,
+The app provides magic-link sign-in, MCP key onboarding, MCP read and write access,
 a server session gate, Settings for a folder/category tree and cards, issuer-export Upload, a Cards home showing each
 card's latest run, Reconcile with saved ticks and an editable balance, Categorize
 with saved category choices and optional remembered payee mappings, and a Split
@@ -151,8 +151,7 @@ Claude Code saves the connection locally by default. Avoid putting real keys
 in a shared configuration, repository, terminal logs or screenshots.
 
 In Claude Code, open `/mcp` to check the connection, then ask it to list your
-accounts or summarize transactions. The server provides these read-only
-tools:
+accounts or summarize transactions. The server includes these read-only tools:
 
 - `get_accounts`, `get_categories`, `get_tags`, `get_balances`, `get_batches`
 - `get_transactions` with optional `accountId`, inclusive calendar dates
@@ -160,7 +159,8 @@ tools:
 
 Account, tag, batch and transaction reads use the key owner's data.
 Categories and balances follow the application's current read operations.
-Amounts and balances are in whole cents.
+Amounts and balances are in whole cents. The server also supports transaction
+imports, reconciliation, entry and setup. See the [MCP tools and safeguards](docs/budget-model.md#mcp-tools-and-safeguards).
 
 Open **Settings › Claude** to see when the key was created and last used.
 Choose **Replace key** and confirm to revoke the old key immediately. Copy the

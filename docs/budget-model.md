@@ -40,7 +40,7 @@ are listed alphabetically, case-insensitively.
 The `folder`, `envelope`, `card`, `payee_mapping` and `transaction_note`
 tables carry a `user_id` referencing the auth user with deletion restricted.
 Runs and run rows belong to their card's user. Writes take ownership from the
-session or the explicit seed owner. The migration backfills existing rows
+session, the authenticated MCP key or the explicit seed owner. The migration backfills existing rows
 when exactly one user exists, otherwise refusing to migrate a nonempty budget.
 During the compatibility window, ownerless legacy writes are accepted and
 ownerless names retain their own unique naming scopes. A later migration
@@ -98,7 +98,7 @@ category links in one database transaction. Each changed row is logged.
 The ledger stores `ledger_transaction` rows with a primary account, calendar
 date, payee, signed amount in whole cents, kind (expense, income, transfer or
 adjustment), cleared status, notes, optional tag, source, optional source ID,
-and optional import batch. A transfer also names a distinct secondary account
+optional import fingerprint, and optional import batch. A transfer also names a distinct secondary account
 and has no lines. Every other kind has one or more `transaction_line` rows
 whose signed amounts must sum exactly to its amount. A line carries an optional
 category. A missing category on a line leaves that amount in Available; a
@@ -176,15 +176,107 @@ use the same transaction and logging rules.
 
 Account, tag, transaction and batch reads, writes, balance calculations and
 log reads are scoped to that owner. References to another user's new records
-are treated as missing and no write is made. Existing categories and cards
-retain their current lookup contract pending the separate owner-scoping
-change. Tag links and ledger contributions to category balances are restricted
+are treated as missing and no write is made. Existing categories and cards retain their current lookup contract for
+application callers pending the separate owner-scoping change. MCP writes
+require referenced categories and cards to belong to the key owner. Tag links and ledger contributions to category balances are restricted
 to the caller's owner.
 
 The demo seed truncates budget and ledger tables together, including the
-change log, then loads synthetic card runs, accounts, tags, card defaults,
+change log and stored import previews, then loads synthetic card runs, accounts, tags, card defaults,
 transactions and an import batch. It preserves authentication and accepts
 only the loopback demo development and test databases.
+
+## MCP tools and safeguards
+
+The stateless `/api/mcp` endpoint authenticates the current Bearer key. It
+takes the owner and audit actor from that authentication, never from tool
+arguments. Revoked keys and keys whose owners are no longer allowlisted
+are refused. Read tools retain the application's existing category and
+balance read semantics. Writes use the same validated ledger operations as
+the application, restricted to the key owner's records. Foreign and
+ownerless category or card references are treated as not found on writes.
+Ledger mutations and their change-log records commit together under the
+budget write lock. The audit actor is `mcp` with the key's ID, never the
+credential or its hash. Unexpected database errors return fixed messages.
+
+### Import and reconciliation
+
+| Tool | Inputs and result |
+| --- | --- |
+| `preview_import` | `rows` in bank-export order, each using the transaction fields listed below. Returns an opaque `previewId` and one `rows` disposition per input, in input order, with status `added`, `skipped`, or `refused` and a reason. |
+| `save_import` | `previewId`. Saves the preview's added rows in one batch and returns its `batchId` and `transactionIds`. An already consumed or all-skipped preview returns null batch ID and an empty transaction list. |
+| `undo_batch` | `batchId`. Removes remaining members and records undo, or returns the existing ledger refusal reason. |
+| `check_balance` | `accountId`, `bankBalanceCents`. Returns the account's calculated cleared balance, bank balance and `differenceCents` (cleared balance minus bank balance). Amounts and differences must fit safe whole-cent integers. |
+| `set_transaction_cleared` | `id`, `cleared` (boolean). Updates only the cleared status, under the ledger write lock. |
+
+An agent parses the export before calling the tools. Preview validates each
+row independently, writes no ledger or change-log entry, and persists the
+normalized added rows in an owner-scoped `import_preview`. Save uses that
+stored payload and compares the owner's append-only change-log count with
+the preview's count under the same lock. Any intervening entry for that owner
+refuses the entire save; a new preview is required. Save consumes the preview
+in the same database transaction as the batch and clears its row payload.
+A repeated or concurrent save cannot add another batch.
+
+Duplicate detection checks the account/source/source-ID identity and the
+import fingerprint, including earlier accepted rows in the same preview.
+A fingerprint identifies the account, calendar date, signed cents, payee
+(the export description), and the occurrence ordinal among identical rows
+in the export. Preserve export order so multiple legitimate rows with the
+same date, amount and description remain distinct. Matching existing batch
+rows without fingerprints are counted for compatibility with earlier
+imports. Fingerprints do not change when the transaction is edited.
+Manual transactions without batch or fingerprint metadata are not matched
+by fingerprint. A source ID match still skips an existing transaction.
+Undo or deletion removes that transaction's duplicate identity.
+
+### Transaction entry
+
+| Tool | Inputs |
+| --- | --- |
+| `add_transaction` | Transaction fields below. Returns the created transaction ID. |
+| `edit_transaction` | `id` and the transaction fields below. |
+| `delete_transaction` | `id`. |
+
+Transaction inputs include `accountId`, `kind` (`expense`, `income`,
+`transfer`, or `adjustment`), `date` (YYYY-MM-DD), `payee`, signed
+`amountCents` in whole cents, `source`, and `lines`. Each line has
+`envelopeId` (category ID or null) and signed `amountCents`. Optional
+fields are `otherAccountId`, `sourceId`, `cleared`, `notes` and `tagId`.
+Transfers require the other account and empty lines. For edits, `source`
+may be omitted and both source fields preserve their immutable identity
+unless explicitly supplied with the same values. Source is required when
+adding or previewing. Omitted and explicit null tags follow the ledger's
+existing default rules.
+
+### Setup
+
+| Tool | Inputs |
+| --- | --- |
+| `add_account` | `name`, `kind` (`checking`, `savings`, or `cash`), optional `tagId` (ID or null). |
+| `edit_account` | `id`, `name`, `kind`, optional `tagId`. |
+| `delete_account` | `id` of an unused account. |
+| `add_tag` | `name`. |
+| `edit_tag` | `id`, `name`. |
+| `delete_tag` | `id`. Deletes the tag and clears its assignments; refuses foreign or ownerless category or card links. |
+| `set_account_tag` | Account `id`, `tagId` (ID or null). |
+| `set_category_tag` | `envelopeId`, `tagId`, `assigned` (boolean). |
+| `set_card_defaults` | Card `id`, `accountId` and `tagId` (each an ID or null). |
+
+Ledger validation and reference restrictions apply to these operations.
+Validation errors preserve the ledger refusal reason, and a missing record
+returns a not-found error. Successful settings, edit, delete, cleared-status
+and undo operations return `{ "ok": true }`.
+
+### Read tools
+
+- `get_accounts`, `get_categories`, `get_tags`, `get_balances`, and
+  `get_batches` return accounts, the category tree, tags, calculated balances
+  and batch records, respectively.
+- `get_transactions` returns complete transactions; optional `accountId`
+  matches either transfer account, `from` and `to` are inclusive calendar
+  dates, `categoryId` matches any line and `tagId` matches the transaction.
+  Multiple supplied filters are combined.
 
 ## Reconcile
 
