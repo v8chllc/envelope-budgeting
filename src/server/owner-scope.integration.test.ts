@@ -188,3 +188,35 @@ it("legacy foreign category assignments remain uncategorized until corrected", a
   expect(await runs.getSplit("a", a.card.id)).toMatchObject({ run: { step: "Split ready" }, totalCents: 1250 });
   expect(await runs.markRunDone("a", a.card.id, a.run.id)).toEqual({ ok: true });
 });
+
+it.each(["category", "folder"] as const)("legacy foreign %s parent is a root boundary in every owner tree projection", async (kind) => {
+  const a = await seed("a");
+  const b = await seed("b");
+  if (kind === "category") {
+    await pool.query("update envelope set folder_id = $1 where id = $2", [b.folder.id, a.category.id]);
+  } else {
+    await pool.query("update folder set parent_folder_id = $1 where id = $2", [b.folder.id, a.folder.id]);
+  }
+  const before = await snapshot();
+  expect(await budget.getBudgetTree("a")).toEqual({
+    folders: [a.folder],
+    envelopes: [{ ...a.category, folderId: kind === "category" ? null : a.folder.id }],
+  });
+  const path = kind === "category" ? "Groceries" : "Food › Groceries";
+  for (const view of [await rules.getMappings("a"), await rules.getNotes("a")]) {
+    expect(view.categories).toEqual([{ id: a.category.id, path }]);
+  }
+  expect(await runs.getCardsHome("a")).toMatchObject([{ run: { step: "Split ready" } }]);
+  expect(await runs.getCategorize("a", a.card.id)).toMatchObject({
+    run: { step: "Split ready" },
+    categories: [{ id: a.category.id, path, folderId: kind === "category" ? null : a.folder.id, group: kind === "category" ? null : "Food" }],
+  });
+  expect(await runs.getSplit("a", a.card.id)).toMatchObject({
+    run: { step: "Split ready" },
+    categories: [{ id: a.category.id, path, amountCents: 1250 }],
+    totalCents: 1250,
+  });
+  expect(await snapshot()).toEqual(before);
+  expect(await runs.markRunDone("a", a.card.id, a.run.id)).toEqual({ ok: true });
+  expect(await runs.getSplit("a", a.card.id)).toMatchObject({ run: { step: "Done" }, totalCents: 1250 });
+});
