@@ -109,6 +109,7 @@ The seeded Cards screen at `/cards` contains:
 - Demo Upload — Upload, with no run.
 - Demo Reconcile — Reconcile, with an unreconciled balance.
 - Demo Categorize — Categorize, with uncategorized open rows.
+- Demo Split — Split ready, with two categorized open rows and a default paying account.
 - Demo Done — Done, with a completed split.
 
 The demo also contains made-up accounts, tags and card defaults. Transactions
@@ -127,7 +128,8 @@ mise exec -- pnpm test:e2e
 The suite replaces the test budget, starts its own development server on
 127.0.0.1:3100, and signs in using `owner@example.invalid` through Mailpit.
 Setup exercises both seeded-key sign-in and keyless onboarding and replacement.
-The remaining browser journeys use the resulting session. Stop any other
+The remaining browser journeys use the resulting session, including recording
+Demo Split as a payment and viewing it in Transactions. Stop any other
 process on port 3100 before running the suite. CI runs the same browser suite beside
 Postgres and Mailpit.
 
