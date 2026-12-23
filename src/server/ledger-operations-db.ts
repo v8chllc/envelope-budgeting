@@ -499,10 +499,11 @@ export async function previewImport(userId: string, inputs: unknown[]): Promise<
         if (!input || typeof input !== "object") return [];
         const row = input as LedgerRow;
         return typeof row.accountId === "string" && typeof row.source === "string" && typeof row.sourceId === "string" ? [sourceIdentity(row)] : [];
-      }));
+      }).filter((id) => id !== null));
       const legacyCounts = new Map<string, number>();
       for (const row of stored) {
-        if (row.batchId && !row.importFingerprint && !inputSources.has(sourceIdentity(row))) {
+        const identity = sourceIdentity(row);
+        if (row.batchId && !row.importFingerprint && !(identity && inputSources.has(identity))) {
           const base = fingerprintBase(row);
           legacyCounts.set(base, (legacyCounts.get(base) ?? 0) + 1);
         }

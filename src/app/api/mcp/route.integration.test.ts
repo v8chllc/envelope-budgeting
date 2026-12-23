@@ -466,6 +466,19 @@ it("reimports a deleted legacy source without counting an explicitly matched sib
   } finally { await client.close(); }
 });
 
+it("skips overlapping legacy rows with empty and omitted source IDs", async () => {
+  await database.insert(schema.ledgerTransaction).values([
+    { id: "legacy-empty", userId: "a", batchId: "batch-a", accountId: "bank-a", kind: "expense", date: importedRow.date, payee: importedRow.payee, source: importedRow.source, amountCents: importedRow.amountCents, sourceId: "" },
+    { id: "legacy-null", userId: "a", batchId: "batch-a", accountId: "bank-a", kind: "expense", date: importedRow.date, payee: "Other", source: importedRow.source, amountCents: importedRow.amountCents, sourceId: null },
+  ]);
+  const client = await connect(await requiredKey("a"));
+  try {
+    const preview = await data(client, "preview_import", { rows: [{ ...importedRow, sourceId: "" }, { ...importedRow, payee: "Other" }] });
+    expect(preview.rows.map((row: { status: string }) => row.status)).toEqual(["skipped", "skipped"]);
+    expect((await data(client, "save_import", { previewId: preview.previewId })).transactionIds).toHaveLength(0);
+  } finally { await client.close(); }
+});
+
 it("classifies malformed references individually and preserves ledger refusal messages", async () => {
   const client = await connect(await requiredKey("a"));
   try {
