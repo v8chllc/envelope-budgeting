@@ -1,0 +1,60 @@
+import "server-only";
+
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
+import { getBudgetTree } from "./budget-operations-db";
+import { getAccounts, getBalances, getBatches, getTags, getTransactions } from "./ledger-operations-db";
+
+const date = z.iso.date().refine((value) => !value.startsWith("0000-"));
+const transactionFilters = z.strictObject({
+  accountId: z.string().optional().describe("Account ID, including either account on a transfer"),
+  from: date.optional().describe("First calendar date, inclusive (YYYY-MM-DD)"),
+  to: date.optional().describe("Last calendar date, inclusive (YYYY-MM-DD)"),
+  categoryId: z.string().optional().describe("Category ID on any transaction line"),
+  tagId: z.string().optional().describe("Transaction tag ID"),
+});
+
+async function readResult(read: () => Promise<unknown>): Promise<CallToolResult> {
+  try {
+    return { content: [{ type: "text", text: JSON.stringify(await read()) }] };
+  } catch {
+    // Database errors can include query parameters. Only a fixed error crosses MCP.
+    return { isError: true, content: [{ type: "text", text: "Unable to read budget data." }] };
+  }
+}
+
+const annotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+
+/** Each transport gets its own authenticated owner's server and tool callbacks. */
+export function createReadMcpServer(userId: string) {
+  const server = new McpServer({ name: "envelope-budgeting", version: "0.1.0" });
+  server.registerTool("get_accounts", {
+    description: "Read budget accounts.", inputSchema: z.strictObject({}), annotations,
+  }, () => readResult(() => getAccounts(userId)));
+  server.registerTool("get_categories", {
+    description: "Read the category tree, including folders.", inputSchema: z.strictObject({}), annotations,
+  }, () => readResult(getBudgetTree));
+  server.registerTool("get_tags", {
+    description: "Read budget tags.", inputSchema: z.strictObject({}), annotations,
+  }, () => readResult(() => getTags(userId)));
+  server.registerTool("get_balances", {
+    description: "Read calculated account and category balances, cleared balances and Available in whole cents.",
+    inputSchema: z.strictObject({}), annotations,
+  }, () => readResult(() => getBalances(userId)));
+  server.registerTool("get_batches", {
+    description: "Read transaction import batches.", inputSchema: z.strictObject({}), annotations,
+  }, () => readResult(() => getBatches(userId)));
+  server.registerTool("get_transactions", {
+    description: "Read complete transactions with optional conjunctive filters.", inputSchema: transactionFilters, annotations,
+  }, (filters) => readResult(async () => {
+    const transactions = await getTransactions(userId);
+    return transactions.filter((row) =>
+      (filters.accountId === undefined || row.accountId === filters.accountId || row.otherAccountId === filters.accountId) &&
+      (filters.from === undefined || row.date >= filters.from) &&
+      (filters.to === undefined || row.date <= filters.to) &&
+      (filters.categoryId === undefined || row.lines.some((line) => line.envelopeId === filters.categoryId)) &&
+      (filters.tagId === undefined || row.tagId === filters.tagId));
+  }));
+  return server;
+}
