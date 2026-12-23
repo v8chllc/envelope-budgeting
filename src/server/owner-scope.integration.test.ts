@@ -163,3 +163,28 @@ it("AC-7: importing and remembering ignore the other owner's matching rules", as
   expect((await rules.getMappings("b")).rows).toEqual([b.mapping]);
   expect((await rules.getNotes("b")).rows).toEqual([b.note]);
 });
+
+it("legacy rules that point to foreign categories do not assign them during import", async () => {
+  const a = await seed("a");
+  const b = await seed("b");
+  await pool.query("update payee_mapping set envelope_id = $1 where user_id = 'a'", [b.category.id]);
+  await pool.query("update transaction_note set envelope_id = $1 where user_id = 'a'", [b.category.id]);
+  expect(await runs.loadRun("a", a.card.id, csv, 1250)).toEqual({ ok: true });
+  const loaded = await runs.getReconcile("a", a.card.id);
+  if (loaded.kind !== "run") throw new Error("Missing run");
+  expect(loaded.rows[0]).toMatchObject({ envelopeId: null, categorySource: null });
+});
+
+it("legacy foreign category assignments remain uncategorized until corrected", async () => {
+  const a = await seed("a");
+  const b = await seed("b");
+  await pool.query("update run_row set envelope_id = $1 where id = $2", [b.category.id, a.row.id]);
+  expect(await runs.getCardsHome("a")).toMatchObject([{ run: { step: "Categorize" } }]);
+  const categorize = await runs.getCategorize("a", a.card.id);
+  expect(categorize).toMatchObject({ run: { step: "Categorize" }, rows: [{ envelopeId: null, categorySource: null }] });
+  expect(await runs.getSplit("a", a.card.id)).toMatchObject({ run: { step: "Categorize" } });
+  expect(await runs.markRunDone("a", a.card.id, a.run.id)).toEqual({ error: { kind: "conflict" } });
+  expect(await runs.setRowEnvelope("a", a.card.id, a.row.id, a.category.id)).toEqual({ ok: true });
+  expect(await runs.getSplit("a", a.card.id)).toMatchObject({ run: { step: "Split ready" }, totalCents: 1250 });
+  expect(await runs.markRunDone("a", a.card.id, a.run.id)).toEqual({ ok: true });
+});
