@@ -28,7 +28,7 @@ export async function seedDemo({ withoutKey = false }: { withoutKey?: boolean } 
     // logs. Reset every budget table together, without cascading into auth.
     await tx.execute(sql`truncate import_preview, change_log, transaction_line, ledger_transaction, import_batch,
       category_tag, run_row, run, card, payee_mapping, transaction_note,
-      envelope, folder, budget_account, tag`);
+      envelope_target, envelope, folder, budget_account, tag`);
     return owner.id;
   });
 

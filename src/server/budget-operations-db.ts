@@ -4,6 +4,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { budgetAccount, card, categoryTag, envelope, folder, payeeMapping, runRow, tag, transactionLine, transactionNote } from "../db/budget-schema";
 import { normalizeName } from "../lib/budget-name";
 import { compareNames, isFolderWithin } from "../lib/budget-tree";
+import { deleteEnvelopeTargets } from "./target-operations-db";
 import { getDatabase } from "./database";
 import { appendChange, type LedgerActor, lockBudgetWrites, uniqueConstraint } from "./ledger-write";
 
@@ -139,6 +140,7 @@ export async function deleteEnvelope(userId: string, id: string, actor: LedgerAc
         entity: "category_tag", entityId: JSON.stringify([id, link.tagId]), before: link, after: null,
       });
     }
+    await deleteEnvelopeTargets(tx, userId, id, actor);
     const deleted = await tx.delete(envelope).where(and(eq(envelope.id, id), eq(envelope.userId, userId))).returning({ id: envelope.id });
     return deleted.length ? { ok: true } : null;
   });

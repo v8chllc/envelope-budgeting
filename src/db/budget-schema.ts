@@ -25,6 +25,22 @@ export const envelope = pgTable("envelope", {
   check("envelope_name_valid", sql`length(btrim(${table.name})) > 0 and length(${table.name}) <= 100`),
 ]);
 
+export const targetCadences = ["monthly", "semi-monthly", "every-three-months", "quarterly", "annual", "goal"] as const;
+
+export const envelopeTarget = pgTable("envelope_target", {
+  envelopeId: text("envelope_id").notNull().references(() => envelope.id, { onDelete: "restrict" }),
+  effectiveDate: date("effective_date", { mode: "string" }).notNull(),
+  amountCents: bigint("amount_cents", { mode: "number" }).notNull(),
+  cadence: text("cadence", { enum: targetCadences }).notNull(),
+  dueDate: date("due_date", { mode: "string" }),
+  startDate: date("start_date", { mode: "string" }),
+}, (table) => [
+  primaryKey({ columns: [table.envelopeId, table.effectiveDate] }),
+  check("envelope_target_amount_valid", sql`${table.amountCents} > 0 and ${table.amountCents} <= 9007199254740991`),
+  check("envelope_target_cadence_valid", sql`${table.cadence} in ('monthly', 'semi-monthly', 'every-three-months', 'quarterly', 'annual', 'goal')`),
+  check("envelope_target_start_valid", sql`(${table.cadence} = 'goal' and ${table.startDate} is not null and (${table.dueDate} is null or ${table.startDate} < ${table.dueDate})) or (${table.cadence} <> 'goal' and ${table.startDate} is null)`),
+]);
+
 export const payeeMapping = pgTable("payee_mapping", {
   id: text("id").primaryKey(),
   userId: text("user_id").notNull().references(() => user.id, { onDelete: "restrict" }),
@@ -160,11 +176,11 @@ export const changeLog = pgTable("change_log", {
   actorId: text("actor_id").notNull(),
   at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
   batchId: text("batch_id").references(() => importBatch.id, { onDelete: "restrict" }),
-  entity: text("entity", { enum: ["account", "tag", "category_tag", "card_defaults", "transaction", "batch"] }).notNull(),
+  entity: text("entity", { enum: ["account", "tag", "category_tag", "card_defaults", "transaction", "batch", "envelope_target"] }).notNull(),
   entityId: text("entity_id").notNull(),
   before: jsonb("before"),
   after: jsonb("after"),
 }, (table) => [
   check("change_log_actor_kind_valid", sql`${table.actorKind} in ('user', 'mcp', 'import', 'system')`),
-  check("change_log_entity_valid", sql`${table.entity} in ('account', 'tag', 'category_tag', 'card_defaults', 'transaction', 'batch')`),
+  check("change_log_entity_valid", sql`${table.entity} in ('account', 'tag', 'category_tag', 'card_defaults', 'transaction', 'batch', 'envelope_target')`),
 ]);
