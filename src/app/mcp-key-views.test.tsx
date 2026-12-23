@@ -7,6 +7,8 @@ import { createKey, replaceKey } from "./mcp-key-actions";
 import { Onboarding } from "./onboarding/onboarding-view";
 import { ClaudeSettings } from "./settings/claude/claude-settings";
 
+const navigation = vi.hoisted(() => ({ refresh: vi.fn() }));
+vi.mock("next/navigation", () => ({ useRouter: () => navigation }));
 vi.mock("./mcp-key-actions", () => ({ createKey: vi.fn(), replaceKey: vi.fn() }));
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let container: HTMLDivElement;
@@ -56,7 +58,7 @@ it("reveals the newly created key and connection command, copies both, then disc
   await click(button("I’ve saved my key"));
   expect(containsKey()).toBe(false);
   expect(container.querySelector("h1")?.textContent).toBe("Your key is ready");
-  expect(container.querySelector('a[href="/"]') !== null).toBe(true);
+  expect(button("Go to Cards")).toBeTruthy();
 });
 
 it("confirms replacements, displays the new key once, and clears it when done", async () => {
@@ -71,6 +73,8 @@ it("confirms replacements, displays the new key once, and clears it when done", 
   await click(button("Replace key", dialog));
   expect(containsKey()).toBe(true);
   expect(container.querySelector("h2")?.textContent).toBe("Copy your new key now");
+  // The real replacement action revalidates the server page and supplies fresh dates.
+  await act(async () => root.render(<ClaudeSettings initialDates={dates} />));
   await click(button("Done"));
   expect(containsKey()).toBe(false);
   expect(container.textContent?.includes("Not used yet")).toBe(true);
@@ -81,4 +85,15 @@ it("discards a revealed key restored from the browser back-forward cache", async
   await click(button("Create key"));
   await act(async () => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
   expect(containsKey()).toBe(false);
+  expect(navigation.refresh).toHaveBeenCalledOnce();
+});
+
+it("discards a replacement and refreshes metadata when the settings document is restored", async () => {
+  await act(async () => root.render(<ClaudeSettings initialDates={dates} />));
+  await click(button("Replace key"));
+  await click(button("Replace key", container.querySelector("dialog[open]")!));
+  expect(containsKey()).toBe(true);
+  await act(async () => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+  expect(containsKey()).toBe(false);
+  expect(navigation.refresh).toHaveBeenCalledOnce();
 });

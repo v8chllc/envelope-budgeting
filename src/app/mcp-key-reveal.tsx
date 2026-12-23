@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import type { createKey } from "./mcp-key-actions";
 import { secondaryButton } from "./transactions/styles";
 
@@ -31,6 +32,16 @@ function CopyButton({ label, value }: { label: string; value: string }) {
 
 export function ActiveBadge() {
   return <span className="rounded-md border border-green-200 bg-green-50 px-2 py-1 text-xs font-medium text-green-700">Active</span>;
+}
+
+/** Recheck server authorization and metadata on a restored document. */
+export function useRefreshOnHistoryRestore() {
+  const router = useRouter();
+  useEffect(() => {
+    const restore = (event: PageTransitionEvent) => { if (event.persisted) router.refresh(); };
+    window.addEventListener("pageshow", restore);
+    return () => window.removeEventListener("pageshow", restore);
+  }, [router]);
 }
 
 export function KeyReveal({ credential, onDiscard }: { credential: CreatedKey; onDiscard: () => void }) {

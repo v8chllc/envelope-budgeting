@@ -1,12 +1,12 @@
 "use client";
 
 import { useRef, useState } from "react";
-import Link from "next/link";
 import { createKey } from "../mcp-key-actions";
-import { ActiveBadge, formatKeyDate, KeyReveal, type CreatedKey, type KeyDates } from "../mcp-key-reveal";
+import { ActiveBadge, formatKeyDate, KeyReveal, useRefreshOnHistoryRestore, type CreatedKey, type KeyDates } from "../mcp-key-reveal";
 import { alertStyle, primaryButton } from "../transactions/styles";
 
 export function Onboarding() {
+  useRefreshOnHistoryRestore();
   const [credential, setCredential] = useState<CreatedKey>();
   const [dates, setDates] = useState<KeyDates>();
   const [pending, setPending] = useState(false);
@@ -50,7 +50,8 @@ export function Onboarding() {
       </> : dates ? <>
         <div className="flex flex-wrap items-center gap-2"><h1 className="text-xl font-semibold">Your key is ready</h1><ActiveBadge /></div>
         <p className="text-sm text-gray-600">Created {formatKeyDate(dates.createdAt)}. Not used yet. Once Claude Code has the configuration, ask it to read your budget to check the connection.</p>
-        <Link href="/" className={primaryButton}>Go to Cards</Link>
+        {/* A fresh document discards the keyless App Router history payload. */}
+        <button type="button" className={primaryButton} onClick={() => window.location.assign(new URL("/", window.location.origin))}>Go to Cards</button>
         <p className="text-sm text-gray-500">Replace the key any time in Settings › Claude.</p>
       </> : <>
         <h1 className="text-xl font-semibold">Connect Claude to your budget</h1>

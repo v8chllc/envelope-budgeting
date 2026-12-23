@@ -3,6 +3,7 @@
 import { getSettingsSession } from "@/server/session";
 import { createMcpKey, replaceMcpKey } from "@/server/mcp-keys-db";
 import { getServerConfig } from "@/server/env";
+import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
 async function changeKey(change: typeof createMcpKey) {
@@ -19,5 +20,7 @@ export async function createKey() {
 }
 
 export async function replaceKey() {
-  return changeKey(replaceMcpKey);
+  const result = await changeKey(replaceMcpKey);
+  if (result) revalidatePath("/settings/claude");
+  return result;
 }
