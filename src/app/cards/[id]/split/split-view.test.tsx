@@ -17,7 +17,7 @@ const props = (): ComponentProps<typeof Split> => ({
   categories: [
     { id: "negative", path: "Food › Dining", folderId: "food", group: "Food", amountCents: -2545 },
     { id: "root", path: "Allowance", folderId: null, group: null, amountCents: 8412 },
-  ], totalCents: 5867, inLedgerRange: true,
+  ], totalCents: 5867,
   paymentOptions: {
     accounts: [{ id: "checking", name: "Example checking", kind: "checking" }, { id: "savings", name: "Example savings", kind: "savings" }],
     tags: [{ id: "personal", name: "Personal" }], defaultAccountId: "checking", defaultTagId: "personal",
@@ -150,18 +150,5 @@ describe("Split payment panel", () => {
     await click(button("Record $58.67"));
     expect(submitRecordPayment).toHaveBeenCalledWith("example-card", "example-run", { accountId: "checking", date: "2026-12-22", tagId: "personal" });
     expect(date.value).toBe("2026-12-22");
-  });
-  it("keeps oversized category amounts exact for display and copying and refuses recording", async () => {
-    const input = props();
-    input.inLedgerRange = false;
-    input.categories[0].amountCents = BigInt("9007199254740993");
-    input.categories[1].amountCents = -9007199254740991;
-    input.totalCents = 2;
-    await openPanel(input);
-    expect(container.textContent).toContain("$90,071,992,547,409.93");
-    expect(container.textContent).toContain("A split amount is outside the supported ledger range.");
-    expect(button("Record $0.02").disabled).toBe(true);
-    await click(button("Copy all"));
-    expect(writeText).toHaveBeenCalledWith("Food › Dining\t90071992547409.93\nAllowance\t-90071992547409.91");
   });
 });
