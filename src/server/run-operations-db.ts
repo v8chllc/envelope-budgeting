@@ -1,7 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, getTableColumns, sql } from "drizzle-orm";
-import { card, envelope, payeeMapping, run, runRow, transactionNote } from "../db/budget-schema";
+import { budgetAccount, card, envelope, payeeMapping, run, runRow, transactionNote } from "../db/budget-schema";
 import { ROWS_PER_BULK_BATCH, type BulkCategorySelection } from "../lib/bulk-category-selection";
 import { budgetTree, compareNames, envelopePath, folderPath } from "../lib/budget-tree";
 import { importAssignments, longestMappings, normalizeMatchText } from "../lib/category-matching";
@@ -10,6 +10,8 @@ import { chase } from "../lib/transformers/chase";
 import { parseCents, type TransformResult } from "../lib/transformers/shared";
 import { getDatabase } from "./database";
 import { readOwnedBudgetTree } from "./budget-operations-db";
+import { addTransactionInWrite } from "./ledger-operations-db";
+import { writeLedger } from "./ledger-write";
 
 export type LoadError = Exclude<TransformResult, { kind: "rows" }> | { kind: "balance_error" } | { kind: "missing_card" };
 export type LoadResult = { ok: true } | { error: LoadError } | null;
@@ -182,13 +184,18 @@ export async function getCategorize(userId: string, cardId: string) {
   return getCategoryRun(userId, cardId, true);
 }
 
+function splitTotals(rows: { envelopeId: string | null; amountCents: number }[]) {
+  const totals = new Map<string, number>();
+  for (const row of rows) {
+    if (row.envelopeId !== null) totals.set(row.envelopeId, (totals.get(row.envelopeId) ?? 0) + row.amountCents);
+  }
+  return totals;
+}
+
 export async function getSplit(userId: string, cardId: string) {
   const snapshot = await getCategoryRun(userId, cardId);
   if (snapshot?.kind !== "run") return snapshot;
-  const totals = new Map<string, number>();
-  for (const row of snapshot.rows) {
-    if (row.envelopeId !== null) totals.set(row.envelopeId, (totals.get(row.envelopeId) ?? 0) + row.amountCents);
-  }
+  const totals = splitTotals(snapshot.rows);
   const categories = snapshot.categories.map((category) => ({ ...category, amountCents: totals.get(category.id) ?? 0 })).filter((category) => category.amountCents !== 0);
   return { ...snapshot, categories, totalCents: categories.reduce((total, category) => total + category.amountCents, 0) };
 }
@@ -293,5 +300,43 @@ export async function markRunDone(userId: string, cardId: string, expectedRunId:
     });
   } catch {
     throw new Error("Unable to mark this split entered.");
+  }
+}
+
+export type PaymentSelection = { accountId: string; date: string; tagId: string | null };
+export type RecordPaymentResult = { ok: true; id: string } | { error: string } | null;
+
+export async function recordPayment(userId: string, cardId: string, expectedRunId: string, selection: PaymentSelection): Promise<RecordPaymentResult> {
+  if (typeof cardId !== "string" || typeof expectedRunId !== "string" ||
+      typeof selection?.accountId !== "string" || (selection.tagId !== null && typeof selection.tagId !== "string")) return null;
+  try {
+    return await writeLedger(async (tx) => {
+      const [selectedCard] = await tx.select().from(card).where(and(eq(card.id, cardId), eq(card.userId, userId)));
+      if (!selectedCard) return null;
+      const [latest] = await tx.select().from(run).where(eq(run.cardId, cardId));
+      if (!latest || latest.id !== expectedRunId) return { error: "This upload has changed. Reload Split and try again." };
+      if (latest.recordedPaymentId !== null) return { error: "This split already has a recorded payment." };
+      const rows = await tx.select().from(runRow).where(and(eq(runRow.runId, latest.id), eq(runRow.open, true)));
+      const categoryIds = new Set((await tx.select({ id: envelope.id }).from(envelope).where(eq(envelope.userId, userId))).map(item => item.id));
+      const ownedRows = ownedRunRows(rows, categoryIds);
+      const state = runState(latest, ownedRows);
+      if (state.step !== "Split ready" && state.step !== "Done") return { error: "Finish reconciling and categorizing this split first." };
+      const lines = [...splitTotals(ownedRows)].filter(([, amount]) => amount !== 0)
+        .map(([envelopeId, amount]) => ({ envelopeId, amountCents: -amount }));
+      const amountCents = lines.reduce((total, line) => total + line.amountCents, 0);
+      if (amountCents >= 0) return { error: "A payment requires a positive split total." };
+      const [account] = await tx.select().from(budgetAccount).where(and(eq(budgetAccount.id, selection.accountId), eq(budgetAccount.userId, userId)));
+      if (!account || (account.kind !== "checking" && account.kind !== "savings")) return { error: "Choose a checking or savings account." };
+      const created = await addTransactionInWrite(tx, userId, {
+        accountId: account.id, date: selection.date, tagId: selection.tagId, kind: "expense",
+        amountCents, lines, cleared: false, source: "card_payment", payee: selectedCard.name + " payment",
+      });
+      if (!created || "error" in created) return created;
+      const [linked] = await tx.update(run).set({ recordedPaymentId: created.id }).where(eq(run.id, latest.id)).returning({ id: run.id });
+      if (!linked) throw new Error("Unable to link the payment.");
+      return created;
+    });
+  } catch {
+    throw new Error("Unable to record this payment.");
   }
 }

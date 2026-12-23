@@ -14,7 +14,7 @@ let container: HTMLDivElement, root: Root;
 const cards = (): ComponentProps<typeof CardsHome>["cards"] => [
   { id: "example-card", name: "Example Amex", format: "amex", run: {
     id: "example-run", cardId: "example-card", uploadedAt: new Date("2026-11-15T02:00:00Z"),
-    balanceCents: 1000, doneAt: null, openTotalCents: 0, differenceCents: 1000, step: "Reconcile",
+    balanceCents: 1000, doneAt: null, recordedPaymentId: null, openTotalCents: 0, differenceCents: 1000, step: "Reconcile",
   } },
   { id: "other-card", name: "Example Chase", format: "chase", run: null },
 ];

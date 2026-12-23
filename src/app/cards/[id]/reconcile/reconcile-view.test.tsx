@@ -12,7 +12,7 @@ import { Reconcile } from "./reconcile-view";
 let container: HTMLDivElement, root: Root;
 const props = (): ComponentProps<typeof Reconcile> => ({
   card: { id: "example-card", name: "Example Amex", format: "amex" },
-  run: { id: "example-run", cardId: "example-card", uploadedAt: new Date("2026-11-15T02:00:00Z"), balanceCents: 1000, doneAt: null },
+  run: { id: "example-run", cardId: "example-card", uploadedAt: new Date("2026-11-15T02:00:00Z"), balanceCents: 1000, doneAt: null, recordedPaymentId: null },
   rows: Array.from({ length: 23 }, (_, i) => ({ id: `row-${i}`, runId: "example-run", position: i + 1, date: "2026-11-14", description: `Example merchant ${i}`, amountCents: i === 1 ? -250 : 1000, open: false, envelopeId: null, categorySource: null })),
 });
 beforeEach(() => {

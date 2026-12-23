@@ -13,7 +13,7 @@ let container: HTMLDivElement, root: Root;
 const writeText = vi.fn();
 const props = (): ComponentProps<typeof Split> => ({
   card: { id: "example-card", name: "Example Amex", format: "amex" },
-  run: { id: "example-run", cardId: "example-card", uploadedAt: new Date("2026-11-15T02:00:00Z"), balanceCents: 5867, doneAt: null, openTotalCents: 5867, differenceCents: 0, step: "Split ready" },
+  run: { id: "example-run", cardId: "example-card", uploadedAt: new Date("2026-11-15T02:00:00Z"), balanceCents: 5867, doneAt: null, recordedPaymentId: null, openTotalCents: 5867, differenceCents: 0, step: "Split ready" },
   categories: [
     { id: "negative", path: "Food › Dining", folderId: "food", group: "Food", amountCents: -2545 },
     { id: "root", path: "Allowance", folderId: null, group: null, amountCents: 8412 },

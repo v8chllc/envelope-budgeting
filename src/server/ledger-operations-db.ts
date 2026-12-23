@@ -375,13 +375,16 @@ async function transactionWrite<T>(action: (tx: LedgerWriteTransaction) => Promi
   }
 }
 
+/** Create a validated transaction inside the caller's locked ledger write. */
+export async function addTransactionInWrite(tx: LedgerWriteTransaction, userId: string, input: TransactionInput, actor = userActor(userId)): Promise<TransactionCreateResult> {
+  const prepared = await prepareTransaction(tx, userId, input, undefined, actor.kind === "mcp");
+  if (!prepared || "error" in prepared) return prepared;
+  const id = await createTransaction(tx, userId, actor, prepared.value, null);
+  return { ok: true, id };
+}
+
 export async function addTransaction(userId: string, input: TransactionInput, actor = userActor(userId)): Promise<TransactionCreateResult> {
-  return transactionWrite(async (tx) => {
-    const prepared = await prepareTransaction(tx, userId, input, undefined, actor.kind === "mcp");
-    if (!prepared || "error" in prepared) return prepared;
-    const id = await createTransaction(tx, userId, actor, prepared.value, null);
-    return { ok: true as const, id };
-  });
+  return transactionWrite((tx) => addTransactionInWrite(tx, userId, input, actor));
 }
 
 export function protectedChange(before: TransactionSnapshot, after: Prepared) {
