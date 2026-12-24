@@ -114,8 +114,14 @@ The seeded Cards screen at `/cards` contains:
 
 The demo also contains made-up accounts, tags and card defaults. Transactions
 shows seven ledger transactions, including an adjustment, a transfer and a
-three-transaction import batch. Run the seed again to restore the original
-demo content.
+three-transaction import batch. Budget includes the saved Example earlier fill
+and the unused Example Consulting deposit, ready for Start a fill. Run the
+seed again to restore the original demo content.
+
+To inspect Fill, choose **Start a fill** on Budget, select Example Consulting,
+edit the Supplies target, then raise an amount past Available. Start by hand
+and filter to biz for the manual fill state. Settings › Budget has the
+fills-per-month setting.
 
 To run the browser suite, use the disposable test database and local Mailpit:
 
@@ -129,9 +135,9 @@ The suite replaces the test budget, starts its own development server on
 127.0.0.1:3100, and signs in using `owner@example.invalid` through Mailpit.
 Setup exercises both seeded-key sign-in and keyless onboarding and replacement.
 The remaining browser journeys use the resulting session, including recording
-Demo Split as a payment and viewing it in Transactions. Stop any other
-process on port 3100 before running the suite. CI runs the same browser suite beside
-Postgres and Mailpit.
+Demo Split as a payment, viewing it in Transactions and filling envelopes
+from Example Consulting. Stop any other process on port 3100 before running
+the suite. CI runs the same browser suite beside Postgres and Mailpit.
 
 ## Connect Claude Code
 
@@ -155,7 +161,8 @@ in a shared configuration, repository, terminal logs or screenshots.
 In Claude Code, open `/mcp` to check the connection, then ask it to list your
 accounts or summarize transactions. The server includes these read-only tools:
 
-- `get_accounts`, `get_categories`, `get_tags`, `get_balances`, `get_batches`, `get_category_targets`
+- `get_accounts`, `get_categories`, `get_tags`, `get_balances`, `get_batches`, `get_category_targets`,
+  `get_fills`, `get_fills_per_month`
 - `get_transactions` with optional `accountId`, inclusive calendar dates
   `from` and `to`, `categoryId` (any transaction line), and `tagId` filters.
 

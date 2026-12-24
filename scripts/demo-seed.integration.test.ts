@@ -56,7 +56,7 @@ async function ledgerSnapshot() {
   const ids = new Map<string, string>();
   for (const [table, field] of [
     ["folder", "name"], ["envelope", "name"], ["card", "name"], ["budget_account", "name"],
-    ["tag", "name"], ["ledger_transaction", "payee"],
+    ["tag", "name"], ["ledger_transaction", "payee"], ["fill", "name"],
   ]) {
     for (const row of (await pool.query(`select id, ${field} as label from ${table}`)).rows) {
       ids.set(row.id, `${table}:${row.label}`);
@@ -89,6 +89,9 @@ async function ledgerSnapshot() {
     "select id, account_id, other_account_id, kind, date, payee, amount_cents, cleared, notes, tag_id, source, source_id, batch_id from ledger_transaction order by payee",
     "select transaction_id, position, envelope_id, amount_cents from transaction_line",
     "select id, undo_blocked, undone_at is not null as undone from import_batch",
+    "select id, name, date, deposit_id from fill",
+    "select fill_id, envelope_id, amount_cents from fill_line",
+    "select user_id, fills_per_month from budget_setting",
     "select actor_kind, actor_id, entity, entity_id, batch_id, before, after from change_log",
     "select name, parent_folder_id from folder order by name",
     "select name, folder_id from envelope order by name",
@@ -146,6 +149,12 @@ it("replaces the budget with the same synthetic data and all five card states on
   ]);
   expect((await pool.query("select count(*)::int as count from import_batch")).rows).toEqual([{ count: 1 }]);
   expect((await pool.query("select count(*)::int as count from ledger_transaction where batch_id is not null")).rows).toEqual([{ count: 3 }]);
+  expect((await pool.query(`select f.name, f.deposit_id, e.name as envelope, l.amount_cents::int as cents
+    from fill f join fill_line l on f.id = l.fill_id join envelope e on l.envelope_id = e.id`)).rows).toEqual([
+    { name: "Example earlier fill", deposit_id: null, envelope: "Supplies", cents: 1200 },
+  ]);
+  expect((await pool.query(`select t.payee from ledger_transaction t left join fill f on f.deposit_id = t.id
+    where t.kind = 'income' and f.id is null`)).rows).toEqual([{ payee: "Example Consulting" }]);
   expect((await pool.query("select count(*)::int as count from change_log")).rows[0].count).toBeGreaterThan(0);
   await pool.query(`insert into card (id, name, format, user_id) select 'extra', 'Example extra', 'amex', id from "user" where email = 'owner@example.invalid'`);
   expect(await seed({ PGHOST: "invalid", PGDATABASE: "wrong", PGPORT: "1" })).toEqual({ code: 0, stderr: "" });
@@ -195,7 +204,7 @@ it("creates and reuses the synthetic allowlisted owner for all demo rows", async
   expect(await seed()).toEqual({ code: 0, stderr: "" });
   const owners = (await pool.query('select id from "user" where email = $1', ["owner@example.invalid"])).rows;
   expect(owners).toHaveLength(1);
-  for (const table of ["folder", "envelope", "card", "payee_mapping", "transaction_note", "budget_account", "tag", "ledger_transaction", "import_batch", "change_log"]) {
+  for (const table of ["folder", "envelope", "card", "payee_mapping", "transaction_note", "budget_account", "tag", "ledger_transaction", "import_batch", "fill", "change_log"]) {
     expect((await pool.query(`select distinct user_id as id from ${table}`)).rows).toEqual(owners);
   }
   expect(await seed()).toEqual({ code: 0, stderr: "" });
