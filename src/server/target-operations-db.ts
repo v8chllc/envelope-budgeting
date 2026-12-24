@@ -28,7 +28,7 @@ async function logTarget(tx: LedgerWriteTransaction, userId: string, actor: Ledg
   });
 }
 
-export async function setCategoryTarget(userId: string, actor: LedgerActor, input: TargetInput) {
+export async function setCategoryTargetRevision(userId: string, actor: LedgerActor, input: TargetInput) {
   if (!input || typeof input.envelopeId !== "string" || !input.envelopeId || input.envelopeId.includes("\0")) return { error: "Choose a valid category." };
   if (!validCalendarDate(input.effectiveDate)) return { error: "Choose a valid effective date." };
   if (!Number.isSafeInteger(input.amountCents) || input.amountCents <= 0) return { error: "Enter a positive whole number of cents." };
@@ -49,8 +49,13 @@ export async function setCategoryTarget(userId: string, actor: LedgerActor, inpu
       target: [envelopeTarget.envelopeId, envelopeTarget.effectiveDate], set: target,
     });
     await logTarget(tx, userId, actor, previous?.effectiveDate === input.effectiveDate ? previous : null, target);
-    return { ok: true as const };
+    return { ok: true as const, target };
   });
+}
+
+export async function setCategoryTarget(userId: string, actor: LedgerActor, input: TargetInput) {
+  const result = await setCategoryTargetRevision(userId, actor, input);
+  return "target" in result && result.target ? { ok: true as const } : { error: result.error };
 }
 
 export async function removeCategoryTarget(userId: string, actor: LedgerActor, envelopeId: string, effectiveDate: string) {

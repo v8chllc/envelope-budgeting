@@ -101,7 +101,6 @@ export function fillTotals(
 /** Suggest the transfer from the tag with most projected Available, if both
  * tags have eligible accounts. A short tag never blocks an otherwise valid fill. */
 export function fillShortages(totals: ReturnType<typeof fillTotals>, accounts: FillAccount[]) {
-  if (totals.availableCents < zero) return [];
   const mostAvailable = totals.tags.reduce((highest, tag) =>
     tag.availableCents > highest ? tag.availableCents : highest, zero);
   const eligible = accounts.filter((account) => account.kind === "checking" || account.kind === "savings");

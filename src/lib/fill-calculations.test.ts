@@ -73,5 +73,5 @@ it("names the shortfall and eligible transfer from the tag with most Available, 
   expect(fillShortages(totals, accounts)).toEqual([{ tagId: "work", name: "Work", amountCents: BigInt(2), transfer: { from: "Home checking", to: "Work saving" } }]);
   expect(fillShortages(totals, [accounts[0], accounts[2]])).toEqual([{ tagId: "work", name: "Work", amountCents: BigInt(2), transfer: null }]);
   expect(fillShortages(totals, accounts.slice(0, 2))[0].transfer).toBeNull();
-  expect(fillShortages({ ...totals, availableCents: BigInt(-1) }, accounts)).toEqual([]);
+  expect(fillShortages({ ...totals, availableCents: BigInt(-1) }, accounts)).toEqual(fillShortages(totals, accounts));
 });
