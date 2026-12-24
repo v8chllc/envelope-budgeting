@@ -571,3 +571,45 @@ it("reads and deletes owner fills and reads and changes the fills-per-month sett
     await other.close();
   }
 });
+
+it("refuses fill deletion atomically when it would make Available exceed the supported range", async () => {
+  // Isolate a single account and category for the exact boundary case.
+  await database.delete(schema.ledgerTransaction);
+  const actor = { kind: "user", id: "a" } as const;
+  const base = { accountId: "bank-a", date: "2026-12-03", payee: "Example boundary", source: "manual" };
+  expect(await ledger.addTransaction("a", { ...base, kind: "income", amountCents: Number.MAX_SAFE_INTEGER,
+    lines: [{ envelopeId: null, amountCents: Number.MAX_SAFE_INTEGER }] }, actor)).toMatchObject({ ok: true });
+  expect(await ledger.addTransaction("a", { ...base, kind: "expense", amountCents: -1,
+    lines: [{ envelopeId: "food", amountCents: -1 }] }, actor)).toMatchObject({ ok: true });
+  const fill = await saveFill("a", actor, { name: "Example fill", date: base.date, depositId: null,
+    lines: [{ envelopeId: "food", amountCents: 1 }] });
+  expect(fill).toMatchObject({ ok: true });
+  if (!("id" in fill)) throw new Error("Expected fill ID");
+  expect(await ledger.addTransaction("a", { ...base, kind: "income", amountCents: 1,
+    lines: [{ envelopeId: null, amountCents: 1 }] }, actor)).toMatchObject({ ok: true });
+  const client = await connect(await requiredKey("a"));
+  try {
+    const before = await data(client, "get_balances");
+    expect(before.availableCents).toBe(Number.MAX_SAFE_INTEGER);
+    await refused(client, "delete_fill", { id: fill.id }, "Calculated balance exceeds the supported whole-cent range.");
+    expect(await data(client, "get_balances")).toEqual(before);
+    expect(await data(client, "get_fills")).toEqual([expect.objectContaining({ id: fill.id })]);
+  } finally {
+    await client.close();
+  }
+});
+
+it("refuses fill creation atomically when a category balance would exceed the supported range", async () => {
+  await database.delete(schema.ledgerTransaction);
+  const actor = { kind: "user", id: "a" } as const;
+  const base = { date: "2026-12-03", payee: "Example boundary", source: "manual", kind: "income" as const };
+  expect(await ledger.addTransaction("a", { ...base, accountId: "bank-a", amountCents: Number.MAX_SAFE_INTEGER,
+    lines: [{ envelopeId: "food", amountCents: Number.MAX_SAFE_INTEGER }] }, actor)).toMatchObject({ ok: true });
+  expect(await ledger.addTransaction("a", { ...base, accountId: "cash-a", amountCents: 1,
+    lines: [{ envelopeId: null, amountCents: 1 }] }, actor)).toMatchObject({ ok: true });
+  const before = await snapshot(false);
+  expect((await ledger.getBalances("a")).availableCents).toBe(1);
+  expect(await saveFill("a", actor, { name: "Example fill", date: base.date, depositId: null,
+    lines: [{ envelopeId: "food", amountCents: 1 }] })).toEqual({ error: "Calculated balance exceeds the supported whole-cent range." });
+  expect(await snapshot(false)).toBe(before);
+});

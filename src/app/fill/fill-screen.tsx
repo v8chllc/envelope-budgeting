@@ -61,6 +61,7 @@ export function FillScreen({ view }: { view: FillView }) {
   const account = view.accounts.find((row) => row.id === deposit?.accountId);
   const depositTag = view.tags.find((row) => row.tagId === deposit?.tagId);
   const disabled = pending || targetPending;
+  const editingTarget = editing !== null;
 
   const rows = view.envelopes.map((category) => {
     const target = effectiveFillTarget(histories.get(category.id) ?? category.targets, date);
@@ -137,7 +138,7 @@ export function FillScreen({ view }: { view: FillView }) {
             <td className="py-3 pr-2 text-gray-600">{target ? cadenceLabels[target.cadence] : "—"}{target?.cadence === "goal" && target.dueDate && <>, due {longDate.format(new Date(target.dueDate + "T00:00:00Z"))}</>}</td>
             <td className="py-3 pr-2 tabular-nums">{money(category.balanceCents)}</td>
             <td className="py-3 pr-2 tabular-nums">{target ? money(target.amountCents) : "—"}{" "}
-              <button type="button" disabled={disabled || isEditing || !validCalendarDate(date)} aria-label={`Edit target for ${category.name}`} className="font-medium text-indigo-600 disabled:text-gray-500" onClick={() => setEditing(category.id)}>{isEditing ? "Editing" : "Edit"}</button>
+              <button type="button" disabled={disabled || editingTarget || !validCalendarDate(date)} aria-label={`Edit target for ${category.name}`} className="font-medium text-indigo-600 disabled:text-gray-500" onClick={() => setEditing(category.id)}>{isEditing ? "Editing" : "Edit"}</button>
             </td>
             <td className="py-3 pr-2 tabular-nums">{proposal ? money(proposal.amountCents) : "—"}
               <p className="mt-1 text-xs text-gray-500">{proposal?.explanation ?? (target?.cadence === "goal" ? "Goal without a due date" : "No target")}</p></td>
@@ -166,7 +167,7 @@ export function FillScreen({ view }: { view: FillView }) {
         <label htmlFor="fill-source" className="text-sm font-medium">Started from</label>
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <span className={deposit ? tagStyle : badgeStyle + " border-gray-200 bg-gray-50 text-gray-600"}>{deposit ? "Deposit" : "By hand"}</span>
-          <select id="fill-source" className={compactField + " min-w-0 flex-1"} value={depositId} onChange={(event) => changeSource(event.target.value)} disabled={disabled}>
+          <select id="fill-source" className={compactField + " min-w-0 flex-1"} value={depositId} onChange={(event) => changeSource(event.target.value)} disabled={disabled || editingTarget}>
             <option value="">No deposit — Assigns money already in Available</option>
             {view.deposits.map((row) => <option key={row.id} value={row.id}>{money(row.amountCents)} from {row.payee} into {view.accounts.find((item) => item.id === row.accountId)?.name}, {transactionDate(row.date)}</option>)}
           </select>
@@ -174,7 +175,7 @@ export function FillScreen({ view }: { view: FillView }) {
         </div>
       </div>
       <label className="text-sm font-medium">Name<input className={fieldStyle} value={name} onChange={(event) => setName(event.target.value)} disabled={disabled} /></label>
-      <label className="text-sm font-medium">Date<input type="date" className={fieldStyle} value={date} onChange={(event) => { setDate(event.target.value); setEditing(null); }} disabled={disabled} /></label>
+      <label className="text-sm font-medium">Date<input type="date" className={fieldStyle} value={date} onChange={(event) => { setDate(event.target.value); setEditing(null); }} disabled={disabled || editingTarget} /></label>
     </div>
     <div aria-live="polite" className={`grid gap-4 sm:grid-cols-2 ${deposit ? "lg:grid-cols-4" : "lg:grid-cols-3"}`}>
       {deposit ? <Summary label="Deposit" amount={BigInt(deposit.amountCents)}>{deposit.payee} into {account?.name}</Summary>
@@ -189,10 +190,10 @@ export function FillScreen({ view }: { view: FillView }) {
     </p>)}
     <div className="flex flex-wrap items-center gap-3 text-sm">
       <label htmlFor="fill-tag" className="font-medium">Tag</label>
-      <select id="fill-tag" value={filter} disabled={disabled} onChange={(event) => setFilter(event.target.value)} className={compactField + " w-44"}>
+      <select id="fill-tag" value={filter} disabled={disabled || editingTarget} onChange={(event) => setFilter(event.target.value)} className={compactField + " w-44"}>
         <option value="">All tags</option>{view.tags.map((item) => <option key={item.tagId} value={item.tagId}>{item.name}</option>)}
       </select>
-      <p className="text-gray-500">{tag ? `Showing envelopes tagged ${tag.name}. Clear the filter to fill other envelopes.` : depositTag ? `${depositTag.name} envelopes come first because the deposit went to ${account?.name}.` : "Showing all envelopes."}</p>
+      <p className="text-gray-500">{editingTarget ? "Save or cancel the target edit before changing the filter." : tag ? `Showing envelopes tagged ${tag.name}. Clear the filter to fill other envelopes.` : depositTag ? `${depositTag.name} envelopes come first because the deposit went to ${account?.name}.` : "Showing all envelopes."}</p>
     </div>
     <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white">
       <table className="w-full min-w-[1050px] table-fixed text-left text-sm">

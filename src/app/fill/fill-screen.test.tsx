@@ -136,3 +136,29 @@ it("falls back to by hand without unused deposits and renders saved Budget setti
   expect(actions.saveSetting).toHaveBeenCalledWith(3);
   expect(container.textContent).toContain("With 3 fills a month");
 });
+
+it("preserves a target draft until saved or canceled, then restores filtering", async () => {
+  await render();
+  const filter = container.querySelector<HTMLSelectElement>("#fill-tag")!;
+  const source = container.querySelector<HTMLSelectElement>("#fill-source")!;
+  await click(container.querySelector<HTMLElement>('[aria-label="Edit target for A other"]')!);
+  await change(input("Target"), "13.50");
+  expect(filter.disabled).toBe(true);
+  expect(source.disabled).toBe(true);
+  expect(field("Date").disabled).toBe(true);
+  expect(container.querySelector<HTMLButtonElement>('[aria-label="Edit target for Shared"]')!.disabled).toBe(true);
+  expect(container.textContent).toContain("Save or cancel the target edit before changing the filter.");
+  expect(input("Target").value).toBe("13.50");
+  actions.saveTarget.mockResolvedValueOnce({ ok: true, target: { ...target, envelopeId: "a", effectiveDate: view.today, amountCents: 1350 } });
+  await click(button("Save target"));
+  expect(actions.saveTarget).toHaveBeenCalledWith(expect.objectContaining({ envelopeId: "a", amountCents: 1350 }));
+  expect(filter.disabled).toBe(false);
+  await change(filter, "biz");
+  expect(input("Amount for A other")).toBeNull();
+  await click(container.querySelector<HTMLElement>('[aria-label="Edit target for Shared"]')!);
+  await change(input("Target"), "25.00");
+  expect(filter.disabled).toBe(true);
+  await click(button("Cancel"));
+  expect(filter.disabled).toBe(false);
+  expect(input("Target")).toBeNull();
+});

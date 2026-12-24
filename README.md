@@ -204,6 +204,7 @@ Compare with Figma frames 10–10c (the fill button is outside this feature).
    BEGIN;
    UPDATE transaction_line SET envelope_id = NULL;
    UPDATE run_row SET envelope_id = NULL, category_source = NULL;
+   DELETE FROM fill;
    DELETE FROM category_tag;
    DELETE FROM envelope_target;
    DELETE FROM payee_mapping;
