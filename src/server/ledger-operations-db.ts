@@ -262,7 +262,7 @@ async function findBatch(tx: LedgerWriteTransaction, userId: string, id: unknown
   return row;
 }
 
-class BalanceRangeError extends Error {}
+export class BalanceRangeError extends Error {}
 
 export async function readLedger<T>(action: (tx: LedgerWriteTransaction) => Promise<T>): Promise<T> {
   try {
