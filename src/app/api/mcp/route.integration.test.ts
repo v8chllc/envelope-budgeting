@@ -7,6 +7,7 @@ import { afterAll, beforeEach, expect, it, vi } from "vitest";
 import { localTestDatabaseUrl } from "../../../../tests/support/local-test-db";
 import * as schema from "@/db/schema";
 import { getBudgetTree } from "@/server/budget-operations-db";
+import { saveFill } from "@/server/fill-operations-db";
 import * as ledger from "@/server/ledger-operations-db";
 import { createMcpKey, getMcpKeyMetadata, replaceMcpKey } from "@/server/mcp-keys-db";
 import { DELETE, GET, POST } from "./route";
@@ -78,7 +79,7 @@ async function requiredKey(owner: string) {
 }
 
 async function snapshot(includeKeys = true) {
-  const tables = ["user", "folder", "envelope", "envelope_target", "tag", "budget_account", "category_tag", "card", "import_preview", "import_batch", "ledger_transaction", "transaction_line", "change_log", "session", "verification", "rate_limit", "account"];
+  const tables = ["user", "folder", "envelope", "envelope_target", "tag", "budget_account", "category_tag", "card", "import_preview", "import_batch", "ledger_transaction", "transaction_line", "fill_line", "fill", "budget_setting", "change_log", "session", "verification", "rate_limit", "account"];
   if (includeKeys) tables.push("mcp_key");
   return JSON.stringify(await Promise.all(tables.map(async table => (await pool.query(`SELECT * FROM "${table}" ORDER BY 1, 2`)).rows)));
 }
@@ -151,7 +152,7 @@ it("preserves the six original read tools through the SDK client, matching exist
     const tools = (await clientA.listTools()).tools;
     const readTools = tools.filter(tool => tool.name.startsWith("get_"));
     expect(readTools.map(tool => tool.name).sort()).toEqual([
-      "get_accounts", "get_balances", "get_batches", "get_categories", "get_category_targets", "get_tags", "get_transactions",
+      "get_accounts", "get_balances", "get_batches", "get_categories", "get_category_targets", "get_fills", "get_fills_per_month", "get_tags", "get_transactions",
     ]);
     expect(readTools.every(tool => tool.annotations?.readOnlyHint && !tool.annotations.destructiveHint)).toBe(true);
     for (const [owner, client] of [["a", clientA], ["b", clientB]] as const) {
@@ -533,5 +534,40 @@ it("sets, reads and removes authenticated dated targets through MCP", async () =
     await expectMcpLogs();
   } finally {
     await client.close();
+  }
+});
+
+it("reads and deletes owner fills and reads and changes the fills-per-month setting through MCP", async () => {
+  const client = await connect(await requiredKey("a"));
+  const other = await connect(await requiredKey("b"));
+  try {
+    const before = await data(client, "get_balances");
+    const result = await saveFill("a", { kind: "user", id: "a" }, {
+      name: "Example fill", date: "2026-12-03", depositId: "income",
+      lines: [{ envelopeId: "food", amountCents: 101 }],
+    });
+    expect(result).toMatchObject({ ok: true });
+    if (!("id" in result)) throw new Error("Expected fill ID");
+    expect(await data(client, "get_fills")).toEqual([expect.objectContaining({
+      id: result.id, depositId: "income", lines: [expect.objectContaining({ envelopeId: "food", amountCents: 101 })],
+    })]);
+    expect(await data(other, "get_fills")).toEqual([]);
+    await refused(other, "delete_fill", { id: result.id }, "Record not found.");
+    expect(await data(client, "delete_fill", { id: result.id })).toEqual({ ok: true });
+    expect(await data(client, "get_balances")).toEqual(before);
+    expect(await data(client, "get_fills_per_month")).toEqual({ fillsPerMonth: 2 });
+    expect(await data(client, "set_fills_per_month", { fillsPerMonth: 3 })).toEqual({ ok: true });
+    expect(await data(client, "get_fills_per_month")).toEqual({ fillsPerMonth: 3 });
+    expect(await data(other, "get_fills_per_month")).toEqual({ fillsPerMonth: 2 });
+    for (const fillsPerMonth of [0, -1, 1.5]) {
+      await refused(client, "set_fills_per_month", { fillsPerMonth }, "Enter a whole number of fills per month, at least 1.");
+    }
+    expect(await data(client, "get_fills_per_month")).toEqual({ fillsPerMonth: 3 });
+    const logs = await ledger.getChangeLog("a");
+    expect(logs).toContainEqual(expect.objectContaining({ entity: "fill", entityId: result.id, actorKind: "mcp", after: null }));
+    expect(logs).toContainEqual(expect.objectContaining({ entity: "budget_setting", actorKind: "mcp", before: { fillsPerMonth: 2 }, after: { fillsPerMonth: 3 } }));
+  } finally {
+    await client.close();
+    await other.close();
   }
 });

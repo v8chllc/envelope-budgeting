@@ -1,7 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
-import { budgetAccount, card, categoryTag, envelope, folder, payeeMapping, runRow, tag, transactionLine, transactionNote } from "../db/budget-schema";
+import { budgetAccount, card, categoryTag, envelope, fillLine, folder, payeeMapping, runRow, tag, transactionLine, transactionNote } from "../db/budget-schema";
 import { normalizeName } from "../lib/budget-name";
 import { compareNames, isFolderWithin } from "../lib/budget-tree";
 import { deleteEnvelopeTargets } from "./target-operations-db";
@@ -120,6 +120,9 @@ export async function deleteEnvelope(userId: string, id: string, actor: LedgerAc
   return mutate("envelope", async (tx) => {
     if (typeof id !== "string") return null;
     if (!(await tx.select({ id: envelope.id }).from(envelope).where(and(eq(envelope.id, id), eq(envelope.userId, userId)))).length) return null;
+    if ((await tx.select({ id: fillLine.fillId }).from(fillLine).where(eq(fillLine.envelopeId, id)).limit(1)).length) {
+      return { error: "This category is used by a fill and can't be deleted." };
+    }
     if ((await tx.select({ id: transactionLine.transactionId }).from(transactionLine).where(eq(transactionLine.envelopeId, id)).limit(1)).length) {
       return { error: "This category is used by a transaction and can't be deleted." };
     }

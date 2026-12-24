@@ -1,7 +1,8 @@
 import "server-only";
 import { createHash, randomUUID } from "node:crypto";
 import { and, eq, or, sql } from "drizzle-orm";
-import { budgetAccount, card, categoryTag, changeLog, envelope, importBatch, importPreview, ledgerTransaction, tag, transactionLine } from "../db/budget-schema";
+import { budgetAccount, card, categoryTag, changeLog, envelope, fill, fillLine, importBatch, importPreview, ledgerTransaction, tag, transactionLine } from "../db/budget-schema";
+import { splitCents } from "../lib/split-cents";
 import { normalizeName } from "../lib/budget-name";
 import { compareNames } from "../lib/budget-tree";
 import { getDatabase } from "./database";
@@ -437,6 +438,13 @@ export async function setTransactionCleared(userId: string, id: string, cleared:
 
 async function removeTransaction(tx: LedgerWriteTransaction, userId: string, actor: LedgerActor, row: LedgerRow) {
   const before = await withLines(tx, row);
+  const linked = await tx.select().from(fill).where(and(eq(fill.userId, userId), eq(fill.depositId, row.id)));
+  for (const saved of linked) {
+    const lines = await tx.select().from(fillLine).where(eq(fillLine.fillId, saved.id));
+    await tx.update(fill).set({ depositId: null }).where(eq(fill.id, saved.id));
+    await appendChange(tx, userId, actor, { entity: "fill", entityId: saved.id, batchId: row.batchId,
+      before: { ...saved, lines }, after: { ...saved, depositId: null, lines } });
+  }
   await tx.delete(ledgerTransaction).where(eq(ledgerTransaction.id, row.id));
   await appendChange(tx, userId, actor, { entity: "transaction", entityId: row.id, batchId: row.batchId, before, after: null });
 }
@@ -630,6 +638,9 @@ export async function readBalanceDetails(tx: LedgerWriteTransaction, userId: str
     .from(transactionLine).innerJoin(ledgerTransaction, eq(transactionLine.transactionId, ledgerTransaction.id))
     .where(eq(ledgerTransaction.userId, userId));
 
+  const fills = await tx.select({ envelopeId: fillLine.envelopeId, amountCents: fillLine.amountCents })
+    .from(fillLine).innerJoin(fill, eq(fillLine.fillId, fill.id)).where(eq(fill.userId, userId));
+
   const zero = BigInt(0);
   const accountBalances = new Map(accounts.map((account) => [account.id, { balance: zero, cleared: zero }]));
   for (const transaction of transactions) {
@@ -649,7 +660,7 @@ export async function readBalanceDetails(tx: LedgerWriteTransaction, userId: str
   }
 
   const categoryBalances = new Map(categories.map((category) => [category.id, zero]));
-  for (const line of lines) {
+  for (const line of [...lines, ...fills]) {
     if (line.envelopeId === null) continue;
     const balance = categoryBalances.get(line.envelopeId);
     if (balance !== undefined) categoryBalances.set(line.envelopeId, balance + BigInt(line.amountCents));
@@ -669,15 +680,9 @@ export async function readBalanceDetails(tx: LedgerWriteTransaction, userId: str
     const linkedIds = new Set(links.filter((link) => link.envelopeId === category.id).map((link) => link.tagId));
     const categoryTags = tags.filter((item) => linkedIds.has(item.id));
     tagsByEnvelope.set(category.id, categoryTags.map((item) => item.id));
-    if (!categoryTags.length) continue;
-    const count = BigInt(categoryTags.length);
-    const share = balance / count;
-    const remainder = balance % count;
-    const extra = remainder < zero ? BigInt(-1) : remainder > zero ? BigInt(1) : zero;
-    const remainderCount = remainder < zero ? -remainder : remainder;
+    const allocations = splitCents(balance, categoryTags.length);
     categoryTags.forEach((item, index) => {
-      const allocation = share + (BigInt(index) < remainderCount ? extra : zero);
-      byTag.get(item.id)!.envelopesCents += allocation;
+      byTag.get(item.id)!.envelopesCents += allocations[index];
     });
   }
 

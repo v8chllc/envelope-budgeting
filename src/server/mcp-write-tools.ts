@@ -3,6 +3,7 @@ import "server-only";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { deleteFill, setFillsPerMonth } from "./fill-operations-db";
 import { removeCategoryTarget, setCategoryTarget, type TargetInput } from "./target-operations-db";
 import * as ledger from "./ledger-operations-db";
 import type { LedgerActor } from "./ledger-write";
@@ -50,6 +51,14 @@ async function toolResult(action: () => Promise<object | null>): Promise<CallToo
 
 export function registerWriteTools(server: McpServer, userId: string, keyId: string) {
   const actor: LedgerActor = { kind: "mcp", id: keyId };
+  server.registerTool("delete_fill", {
+    description: "Delete a saved fill and return its amounts to Available.",
+    inputSchema: identified, annotations,
+  }, ({ id }) => toolResult(() => deleteFill(userId, actor, id)));
+  server.registerTool("set_fills_per_month", {
+    description: "Set the number of fills per month to a positive whole number.",
+    inputSchema: z.strictObject({ fillsPerMonth: z.number() }), annotations,
+  }, ({ fillsPerMonth }) => toolResult(() => setFillsPerMonth(userId, actor, fillsPerMonth)));
   server.registerTool("set_category_target", {
     description: "Set a category target effective from a calendar date (YYYY-MM-DD), replacing any target for the same date.",
     inputSchema: z.strictObject({

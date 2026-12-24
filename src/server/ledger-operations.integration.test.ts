@@ -5,6 +5,7 @@ import { localTestDatabaseUrl } from "../../tests/support/local-test-db";
 import * as schema from "../db/schema";
 import * as ledger from "./ledger-operations-db";
 import * as actions from "./ledger-operations";
+import { getFills, getFillView, saveFill } from "./fill-operations-db";
 import { getBudgetView } from "./budget-view-db";
 import { setCategoryTarget } from "./target-operations-db";
 import { deleteCard, deleteEnvelope } from "./budget-operations-db";
@@ -33,7 +34,7 @@ afterAll(async () => {
 });
 
 async function snapshot() {
-  const tables = ["budget_account", "tag", "category_tag", "card", "envelope", "ledger_transaction", "transaction_line", "import_batch", "change_log"];
+  const tables = ["budget_account", "tag", "category_tag", "card", "envelope", "ledger_transaction", "transaction_line", "import_batch", "fill", "fill_line", "budget_setting", "change_log"];
   return Promise.all(tables.map(async (table) => (await pool.query(`select * from ${table} order by 1, 2`)).rows));
 }
 async function unchanged(action: () => Promise<unknown>, expected: unknown) {
@@ -731,4 +732,51 @@ it("preserves export occurrence ordinals when a refused row is repaired later", 
   await ledger.saveImportPreview("a", preview.previewId, actor);
   const repaired = await ledger.previewImport("a", [row, row]);
   expect(repaired.rows.map(({ status }) => status)).toEqual(["added", "skipped"]);
+});
+
+it("saves fills atomically against live Available, updates shared-tag balances, and protects categories and deposits", async () => {
+  const { account, tag } = await seed();
+  await ledger.addTag("a", { name: "Work" });
+  const work = (await ledger.getTags("a")).find((item) => item.name === "Work")!;
+  await ledger.setCategoryTag("a", "category", tag.id, true);
+  await ledger.setCategoryTag("a", "category", work.id, true);
+  await database.insert(schema.envelope).values({ id: "foreign", name: "Foreign", userId: "b" });
+  await database.insert(schema.ledgerTransaction).values([
+    { id: "deposit", userId: "a", accountId: account.id, kind: "income", date: "2026-12-21", amountCents: 1000, payee: "Example", source: "manual" },
+  ]);
+  const actor = { kind: "user", id: "a" } as const;
+  const draft = { name: "Example fill", date: "2026-12-21", depositId: "deposit", lines: [{ envelopeId: "category", amountCents: 101 }] };
+  const before = await ledger.getBalances("a");
+  expect((await getFillView("a")).deposits).toMatchObject([{ id: "deposit", tagId: tag.id }]);
+  await unchanged(() => saveFill("a", actor, { ...draft, lines: [{ envelopeId: "category", amountCents: 1001 }] }), { error: "The fill exceeds Available." });
+  await unchanged(() => saveFill("a", actor, { ...draft, lines: [{ envelopeId: "foreign", amountCents: 1 }] }), { error: "Category not found." });
+  await unchanged(() => saveFill("b", { kind: "user", id: "b" }, { ...draft, lines: [{ envelopeId: "foreign", amountCents: 1 }] }), { error: "Deposit is unavailable." });
+  const saved = await saveFill("a", actor, draft);
+  expect(saved).toMatchObject({ ok: true });
+  const after = await ledger.getBalances("a");
+  expect(after.accounts).toEqual(before.accounts);
+  expect(after.availableCents).toBe(before.availableCents - 101);
+  expect(after.categories).toContainEqual({ envelopeId: "category", balanceCents: 101 });
+  expect(after.availableByTag).toEqual([{ tagId: tag.id, availableCents: 949 }, { tagId: work.id, availableCents: -50 }]);
+  expect((await getFillView("a")).deposits).toEqual([]);
+  await unchanged(() => saveFill("a", actor, draft), { error: "Deposit is unavailable." });
+  await unchanged(() => deleteEnvelope("a", "category"), { error: "This category is used by a fill and can't be deleted." });
+  expect(await ledger.deleteTransaction("a", "deposit")).toEqual({ ok: true });
+  expect(await getFills("a")).toEqual([expect.objectContaining({ depositId: null, lines: [expect.objectContaining({ amountCents: 101 })] })]);
+  const logs = (await database.select().from(schema.changeLog)).filter((row) => row.entity === "fill");
+  expect(logs).toHaveLength(2);
+  expect(logs).toContainEqual(expect.objectContaining({ before: expect.objectContaining({ depositId: "deposit" }), after: expect.objectContaining({ depositId: null }) }));
+});
+
+it("keeps a fill when its deposit batch is undone, logging the cleared deposit", async () => {
+  const { account } = await seed();
+  const batch = await ledger.saveBatch("a", [{ accountId: account.id, kind: "income", date: "2026-12-21",
+    payee: "Example", amountCents: 1000, source: "manual", lines: [{ envelopeId: null, amountCents: 1000 }] }]);
+  if (!batch || !("ok" in batch)) throw new Error("Expected saved batch");
+  const actor = { kind: "user", id: "a" } as const;
+  expect(await saveFill("a", actor, { name: "Example fill", date: "2026-12-21", depositId: batch.transactionIds[0],
+    lines: [{ envelopeId: "category", amountCents: 50 }] })).toMatchObject({ ok: true });
+  expect(await ledger.undoBatch("a", batch.batchId)).toEqual({ ok: true });
+  expect(await getFills("a")).toEqual([expect.objectContaining({ depositId: null, lines: [expect.objectContaining({ amountCents: 50 })] })]);
+  expect((await database.select().from(schema.changeLog)).filter((row) => row.entity === "fill")).toContainEqual(expect.objectContaining({ batchId: batch.batchId }));
 });
