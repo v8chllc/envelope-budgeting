@@ -120,8 +120,9 @@ creates one ledger transaction from the current split and links it to the run.
 ### Change log and batch undo
 
 Each write to accounts, tags, category links, card defaults, transactions
-(including their lines) and import batches appends a `change_log` entry with
-the owning user, actor kind and ID, timestamp, optional batch ID, affected
+(including their lines), import batches, fills and Budget settings appends
+a `change_log` entry with the owning user, actor kind and ID, timestamp,
+optional batch ID, affected
 entity and its before and after values. Actor kinds identify a user, MCP key,
 import or system. A create has a null before value and a deletion a null after
 value. The change and its log entry commit together under the shared budget
@@ -147,8 +148,8 @@ cents. They are never persisted.
 - An account balance sums its signed transaction amounts. A transfer contributes
   its amount to the primary account and the opposite amount to the secondary
   account. Cleared balance applies the same rules to cleared transactions only.
-- A category balance sums every line assigned to that category. Uncategorized
-  lines contribute no category amount.
+- A category balance sums every transaction line and saved fill amount assigned
+  to that category. Uncategorized transaction lines contribute no category amount.
 - Overall Available is the sum of account balances minus the sum of category
   balances.
 - Available for a tag is the balance of accounts carrying it minus the tag's
@@ -197,6 +198,64 @@ or exceeds expected progress and otherwise behind by the difference. Targets
 without due dates have no expected amount or progress status. Expected
 progress is calculated on read and is never stored.
 
+### Envelope fills
+
+A saved fill has an owner, a name, a calendar date, an optional income
+transaction reference and positive whole-cent amounts for one or more
+envelopes. Fill amounts increase the category balances and reduce overall
+Available by exactly their sum. Accounts and cleared balances are unaffected.
+Per-tag Available uses the same signed remainder allocation of each
+category's entire balance, including fills. The Fill screen calculates the
+difference between the before and after allocations, including hidden
+envelopes.
+
+Start a fill on Budget opens Fill at `/fill`. Pick an unused income transaction
+or start by hand. A deposit supplies the initial name and date, and its
+account's tag determines which envelopes appear first with prefilled
+proposals. Other amounts start at zero. Manual fills start on the Chicago
+calendar day with all amounts zero. Use proposals applies only to visible
+untouched zero amounts. Editing the date selects the target revisions in
+force on that date. Saving an inline target creates or replaces its revision
+effective on the fill date immediately, and the proposal recalculates; an
+amount the user changed is retained. Cancelling the fill keeps saved targets.
+
+The owner-wide fills-per-month setting is a positive whole number, defaults
+to two, and is available in Settings › Budget and MCP. At F fills per month
+the calculated proposals are:
+
+| Cadence | Proposal before the target cap |
+| --- | --- |
+| Monthly | Target ÷ F |
+| Semi-monthly | Full target |
+| Quarterly or every three months | Target ÷ (3 × F) |
+| Annual | Target ÷ (12 × F) |
+| Goal with due date | Remaining amount needed ÷ fills left |
+| Goal without due date or envelope without a target | No proposal |
+
+Fills left is F multiplied by months left, rounded down. Months left counts
+whole calendar months anchored to the fill date (shorter months clamp to
+their last day), then remaining days as a share of the next anchored month.
+With fewer than one fill left, a dated goal proposes its entire remaining
+amount. Positive proposals round up to whole cents and are capped so that
+the envelope balance cannot exceed its target through a proposal.
+
+Totals show assigned, remaining deposit money, and projected Available
+overall and per tag. A negative tag warns with the shortfall and, when eligible
+checking or savings accounts exist, a transfer from the tag with the most
+Available left into the short tag. Only overall over-assignment blocks saving
+for insufficient Available. The server validates the owner and references,
+the name, date and positive amounts, ignoring zero amounts, and checks live
+Available under the budget writer lock before committing the fill and log
+entry together. Failed saves retain the draft on screen.
+
+Each income transaction may start at most one fill. Editing the transaction
+does not alter a saved fill. Deleting it or undoing its batch clears and logs
+the fill's deposit reference, while the amounts remain. Deleting a fill via
+MCP returns its amounts to Available and frees its deposit reference. A
+category used by a fill cannot be deleted. Fill deletion, deposit link
+clearing and setting changes commit with their change log entries. Balances
+and proposals are calculated on read.
+
 ### Budget screen
 
 Budget at `/` is the authenticated home page. It shows overall Available first,
@@ -211,22 +270,24 @@ alone. An empty budget links to Settings to add categories. Cards is at
 
 ### Ownership and operations
 
-New top-level accounts, tags, ledger transactions, batches and log entries
-require a `user_id` referencing an existing auth user with deletion
-restricted. New account and tag names are case-insensitively unique per user.
+New top-level accounts, tags, ledger transactions, batches, log entries,
+fills and Budget settings require a `user_id` referencing an existing auth
+user with deletion restricted. New account and tag names are
+case-insensitively unique per user.
 Transaction lines belong to their parent transaction; category tag links
 belong to their tag's user. Server actions validate the current allowed
 session and take the owner and user actor from it. Session-free database
 operations take the owner and actor explicitly so trusted server callers can
 use the same transaction and logging rules.
 
-Account, tag, transaction and batch reads, writes, balance calculations and
-log reads are scoped to that owner. References to another user's new records
+Account, tag, transaction, batch, fill and Budget setting reads and writes,
+balance calculations and log reads are scoped to that owner. References to another user's new records
 are treated as missing and no write is made. Category and card references, tag links and category balances are restricted to the caller's owner.
 
 The demo seed truncates budget and ledger tables together, including the
 change log and stored import previews, then loads synthetic card runs,
-accounts, tags, card defaults, transactions, dated targets and an import batch.
+accounts, tags, card defaults, transactions, dated targets, an import batch and
+a saved manual fill. Example Consulting remains an unused deposit.
 Demo Split is ready to record a payment, with a default checking account and
 tag. The seed preserves authentication and accepts only the loopback demo
 development and test databases.
@@ -251,6 +312,17 @@ credential or its hash. Unexpected database errors return fixed messages.
 | `set_category_target` | `envelopeId`, `effectiveDate` (YYYY-MM-DD), `amountCents`, `cadence` (`monthly`, `semi-monthly`, `every-three-months`, `quarterly`, `annual`, `goal`), optional nullable `dueDate` and `startDate` (goals only). Creates or replaces the named dated revision. Returns `{ok: true}` or a refusal reason. |
 | `remove_category_target` | `envelopeId`, `effectiveDate`. Removes exactly that revision. Returns `{ok: true}` or a refusal reason. |
 | `get_category_targets` | Optional `envelopeId` and `asOf` (YYYY-MM-DD, defaults to Chicago today). Returns `asOf` and owner-scoped `categories`, each with its `envelopeId`, dated `history`, and the effective `target` or null. The target includes its calculated `progress` with resolved `dueDate`, `cycleStart` and `expectedCents`, all null without a due date. |
+
+### Fills and Budget settings
+
+| Tool | Inputs and result |
+| --- | --- |
+| `get_fills` | No inputs. Returns the owner's saved fills with ID, name, date, optional deposit ID and category amounts. |
+| `delete_fill` | `id`. Deletes the fill, logs the deletion and returns its amounts to Available. Returns `{ok: true}` or a refusal reason. |
+| `get_fills_per_month` | No inputs. Returns `{fillsPerMonth}`, defaulting to two. |
+| `set_fills_per_month` | `fillsPerMonth`, a positive whole number. Stores and logs the setting; returns `{ok: true}` or a refusal reason. |
+
+Fills are created from the authenticated Fill screen.
 
 ### Import and reconciliation
 

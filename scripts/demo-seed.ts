@@ -5,6 +5,7 @@ import { addCard, addEnvelope, addFolder, getBudgetTree, getCards } from "../src
 import { addNote } from "../src/server/category-rules-db";
 import { getReconcile, loadRun, markRunDone, setRowEnvelope, setRowOpen } from "../src/server/run-operations-db";
 import { addAccount, addTag, addTransaction, getAccounts, getTags, saveBatch, setCardDefaults, setCategoryTag } from "../src/server/ledger-operations-db";
+import { saveFill } from "../src/server/fill-operations-db";
 import { setCategoryTarget } from "../src/server/target-operations-db";
 import { writeLedger } from "../src/server/ledger-write";
 import { createMcpKey, removeMcpKey, replaceMcpKey } from "../src/server/mcp-keys-db";
@@ -144,4 +145,9 @@ async function seedLedger(userId: string, cards: Awaited<ReturnType<typeof getCa
       source: "mcp", sourceId: "demo-hosting", cleared: true, lines: [{ envelopeId: null, amountCents: -1200 }],
     },
   ], actor));
+  // A saved manual fill leaves Example Consulting as an unused deposit.
+  requireSuccess(await saveFill(userId, actor, {
+    name: "Example earlier fill", date: "2026-12-20", depositId: null,
+    lines: [{ envelopeId: supplies, amountCents: 1200 }],
+  }));
 }

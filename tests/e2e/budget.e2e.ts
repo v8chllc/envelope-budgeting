@@ -15,7 +15,7 @@ test("reads seeded Budget, filters full balances, and reaches negative and empty
   try {
     await page.goto("/");
     await expect(page.getByRole("heading", { name: "Budget", exact: true })).toBeVisible();
-    await expect(page.getByText("$1,538.00", { exact: true })).toBeVisible();
+    await expect(page.getByText("$1,526.00", { exact: true })).toBeVisible();
     await expect(envelope(page, "Groceries")).toContainText("$243.48 of $200.00");
     await expect(envelope(page, "Groceries")).toContainText("On track");
     await expect(envelope(page, "Dining")).toContainText("Behind");
@@ -59,6 +59,7 @@ test("reads seeded Budget, filters full balances, and reaches negative and empty
     await pool.query(`begin;
       update transaction_line set envelope_id = null;
       update run_row set envelope_id = null, category_source = null;
+      delete from fill;
       delete from category_tag;
       delete from envelope_target;
       delete from payee_mapping;

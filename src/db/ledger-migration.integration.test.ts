@@ -96,3 +96,33 @@ it("adds an empty payment link to existing runs without changing the prior deplo
   await pool.query("update run set balance_cents = 200 where id = 'run'");
   expect((await pool.query("select balance_cents, recorded_payment_id from run")).rows).toEqual([{ balance_cents: "200", recorded_payment_id: null }]);
 });
+
+it("adds fills to a populated prior deployment without changing its ledger or breaking old writes", async () => {
+  await resetSchema();
+  await new PgDialect().migrate(migrations.slice(0, 13), db._.session as unknown as Parameters<PgDialect["migrate"]>[1], config);
+  await pool.query(`
+    insert into "user" (id, name, email) values ('owner','Example','owner@example.invalid');
+    insert into envelope (id, user_id, name) values ('food','owner','Food');
+    insert into budget_account (id, user_id, name, kind) values ('bank','owner','Checking','checking');
+    insert into ledger_transaction (id, user_id, account_id, kind, date, payee, amount_cents, source)
+      values ('deposit','owner','bank','income','2026-12-21','Example',1000,'manual');
+    insert into transaction_line (transaction_id,position,envelope_id,amount_cents) values ('deposit',0,null,1000);
+    insert into change_log (id,user_id,actor_kind,actor_id,entity,entity_id)
+      values ('old-log','owner','user','owner','transaction','deposit');
+  `);
+  const tables = ["envelope", "budget_account", "ledger_transaction", "transaction_line", "change_log"];
+  const before = await Promise.all(tables.map(async (table) => (await pool.query(`select * from ${table}`)).rows));
+  await migrate(db, config);
+  expect(await Promise.all(tables.map(async (table) => (await pool.query(`select * from ${table}`)).rows))).toEqual(before);
+  for (const table of ["fill", "fill_line", "budget_setting"]) {
+    expect((await pool.query(`select count(*)::int as count from ${table}`)).rows).toEqual([{ count: 0 }]);
+  }
+  await pool.query(`
+    update ledger_transaction set payee = 'Changed example' where id = 'deposit';
+    insert into change_log (id,user_id,actor_kind,actor_id,entity,entity_id)
+      values ('new-log','owner','user','owner','transaction','deposit');
+    delete from envelope where id = 'food';
+    delete from ledger_transaction where id = 'deposit';
+  `);
+  expect((await pool.query("select count(*)::int as count from change_log")).rows).toEqual([{ count: 2 }]);
+});
