@@ -108,7 +108,7 @@ async function snapshot() {
 }
 
 afterAll(async () => {
-  await pool.query("TRUNCATE change_log, transaction_line, ledger_transaction, import_batch, category_tag, run_row, run, card, payee_mapping, transaction_note, envelope_target, envelope, folder, budget_account, tag");
+  await pool.query("TRUNCATE fill_line, fill, budget_setting, change_log, transaction_line, ledger_transaction, import_batch, category_tag, run_row, run, card, payee_mapping, transaction_note, envelope_target, envelope, folder, budget_account, tag");
   await pool.end();
 });
 

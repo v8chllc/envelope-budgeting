@@ -3,6 +3,7 @@ import "server-only";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { getFills, getFillsPerMonth } from "./fill-operations-db";
 import { getCategoryTargets } from "./target-operations-db";
 import { getBudgetTree } from "./budget-operations-db";
 import { getAccounts, getBalances, getBatches, getTags, getTransactions } from "./ledger-operations-db";
@@ -30,6 +31,14 @@ const annotations = { readOnlyHint: true, destructiveHint: false, idempotentHint
 /** Each transport gets its own authenticated owner's server and tool callbacks. */
 export function createReadMcpServer(userId: string) {
   const server = new McpServer({ name: "envelope-budgeting", version: "0.1.0" });
+  server.registerTool("get_fills", {
+    description: "Read saved fills with envelope amounts and optional deposit ID.",
+    inputSchema: z.strictObject({}), annotations,
+  }, () => readResult(() => getFills(userId)));
+  server.registerTool("get_fills_per_month", {
+    description: "Read the budget fills-per-month setting.",
+    inputSchema: z.strictObject({}), annotations,
+  }, () => readResult(() => getFillsPerMonth(userId)));
   server.registerTool("get_accounts", {
     description: "Read budget accounts.", inputSchema: z.strictObject({}), annotations,
   }, () => readResult(() => getAccounts(userId)));

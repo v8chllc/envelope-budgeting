@@ -170,6 +170,32 @@ export const transactionLine = pgTable("transaction_line", {
   primaryKey({ columns: [table.transactionId, table.position] }),
 ]);
 
+export const fill = pgTable("fill", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "restrict" }),
+  name: text("name").notNull(),
+  date: date("date", { mode: "string" }).notNull(),
+  depositId: text("deposit_id").references(() => ledgerTransaction.id, { onDelete: "set null" }).unique(),
+}, (table) => [
+  check("fill_name_valid", sql`length(btrim(${table.name})) > 0`),
+]);
+
+export const fillLine = pgTable("fill_line", {
+  fillId: text("fill_id").notNull().references(() => fill.id, { onDelete: "cascade" }),
+  envelopeId: text("envelope_id").notNull().references(() => envelope.id, { onDelete: "restrict" }),
+  amountCents: bigint("amount_cents", { mode: "number" }).notNull(),
+}, (table) => [
+  primaryKey({ columns: [table.fillId, table.envelopeId] }),
+  check("fill_line_amount_valid", sql`${table.amountCents} > 0 and ${table.amountCents} <= 9007199254740991`),
+]);
+
+export const budgetSetting = pgTable("budget_setting", {
+  userId: text("user_id").primaryKey().references(() => user.id, { onDelete: "restrict" }),
+  fillsPerMonth: bigint("fills_per_month", { mode: "number" }).notNull(),
+}, (table) => [
+  check("fills_per_month_valid", sql`${table.fillsPerMonth} > 0 and ${table.fillsPerMonth} <= 9007199254740991`),
+]);
+
 export const changeLog = pgTable("change_log", {
   id: text("id").primaryKey(),
   userId: text("user_id").notNull().references(() => user.id, { onDelete: "restrict" }),
@@ -177,11 +203,11 @@ export const changeLog = pgTable("change_log", {
   actorId: text("actor_id").notNull(),
   at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
   batchId: text("batch_id").references(() => importBatch.id, { onDelete: "restrict" }),
-  entity: text("entity", { enum: ["account", "tag", "category_tag", "card_defaults", "transaction", "batch", "envelope_target"] }).notNull(),
+  entity: text("entity", { enum: ["account", "tag", "category_tag", "card_defaults", "transaction", "batch", "envelope_target", "fill", "budget_setting"] }).notNull(),
   entityId: text("entity_id").notNull(),
   before: jsonb("before"),
   after: jsonb("after"),
 }, (table) => [
   check("change_log_actor_kind_valid", sql`${table.actorKind} in ('user', 'mcp', 'import', 'system')`),
-  check("change_log_entity_valid", sql`${table.entity} in ('account', 'tag', 'category_tag', 'card_defaults', 'transaction', 'batch', 'envelope_target')`),
+  check("change_log_entity_valid", sql`${table.entity} in ('account', 'tag', 'category_tag', 'card_defaults', 'transaction', 'batch', 'envelope_target', 'fill', 'budget_setting')`),
 ]);
