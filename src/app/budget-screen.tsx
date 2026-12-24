@@ -91,9 +91,10 @@ export function BudgetScreen({ budget }: { budget: BudgetView }) {
     .map((item) => `${item.name} counts ${item.tagIds.length === 2 ? "half" : `1/${item.tagIds.length}`}.`).join(" ");
 
   return <main className="mx-auto min-h-[calc(100dvh-53px)] max-w-[90rem] space-y-4 bg-gray-50 px-6 py-8 text-gray-900 lg:px-12">
-    <header>
-      <h1 className="text-3xl font-bold">Budget</h1>
-      <p className="mt-1 text-sm text-gray-500">Envelope balances against their targets on {dateText(budget.today, true)}.</p>
+    <header className="flex flex-wrap items-center justify-between gap-3">
+      <div><h1 className="text-3xl font-bold">Budget</h1>
+      <p className="mt-1 text-sm text-gray-500">Envelope balances against their targets on {dateText(budget.today, true)}.</p></div>
+      <Link href="/fill" className={primaryButton}>Start a fill</Link>
     </header>
     <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
       <AvailableCard totals={budget.available} accounts={`${budget.accountCount} ${budget.accountCount === 1 ? "account" : "accounts"}`}

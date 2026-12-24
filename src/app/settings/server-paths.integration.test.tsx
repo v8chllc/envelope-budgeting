@@ -24,6 +24,12 @@ import CardsPage from "./cards/page";
 import MappingsPage from "./mappings/page";
 import NotesPage from "./notes/page";
 import ClaudePage from "./claude/page";
+import BudgetSettingsPage from "./budget/page";
+import FillPage from "../fill/page";
+import { saveFillAction, saveFillTargetAction, saveFillsPerMonthAction } from "@/server/fill-operations";
+import { getFills, getFillsPerMonth } from "@/server/fill-operations-db";
+import { getCategoryTargets } from "@/server/target-operations-db";
+import * as ledger from "@/server/ledger-operations-db";
 import { addNote, deleteMapping, deleteNote, editMapping, editNote, getMappings, getNotes } from "@/server/category-rules";
 import { loadRun, setRowOpen, setRowEnvelope } from "@/server/run-operations";
 import { addCard, addEnvelope, addFolder, deleteEnvelope, getBudgetTree, getCards } from "@/server/budget-operations";
@@ -67,7 +73,7 @@ describe.sequential("Settings exported page paths", () => {
     if (mode === "invalid") state.headers = new Headers({ cookie: "better-auth.session_token=invalid" });
     if (mode === "expired") await pool.query('update "session" set expires_at = now() - interval \'1 day\'');
     if (mode === "removed") state.config = parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "" });
-    for (const page of [SettingsPage, CategoriesPage, CardsPage, MappingsPage, NotesPage, ClaudePage]) await expect(page()).rejects.toThrow(/^REDIRECT \/sign-in$/);
+    for (const page of [SettingsPage, CategoriesPage, CardsPage, MappingsPage, NotesPage, ClaudePage, BudgetSettingsPage, FillPage]) await expect(page()).rejects.toThrow(/^REDIRECT \/sign-in$/);
     await pool.query(`insert into "user" (id, name, email) values ('fixture-owner', 'Fixture', 'fixture@example.invalid')`);
     await database.insert(schema.envelope).values({ userId: "fixture-owner", id: "category", name: "Example" });
     await database.insert(schema.payeeMapping).values({ userId: "fixture-owner", id: "mapping", text: "Synthetic payee", envelopeId: "category" });
@@ -195,4 +201,40 @@ it("preserves a remembered multiline description through a category-only edit an
   form.set("file", new File(["Date,Description,Amount\n11/13/2026,Example Shop,10"], "synthetic.csv"));
   expect(await loadRun(card.id, form)).toEqual({ ok: true });
   expect(await database.select().from(schema.runRow)).toMatchObject([{ description: "Example Shop", envelopeId: dining.id, categorySource: "mapping" }]);
+});
+
+it("gates fill and settings actions, saves effective target revisions and settings, and refuses foreign fill references", async () => {
+  const actorInput = { name: "Example fill", date: "2026-12-21", depositId: null, lines: [{ envelopeId: "other", amountCents: 100 }] };
+  const target = { envelopeId: "other", effectiveDate: "2026-12-21", amountCents: 1000, cadence: "monthly" as const };
+  expect(await saveFillAction(actorInput)).toBeNull();
+  expect(await saveFillTargetAction(target)).toBeNull();
+  expect(await saveFillsPerMonthAction(3)).toBeNull();
+  await signIn();
+  const session = await auth.api.getSession({ headers: state.headers });
+  const owner = session!.user.id;
+  await database.insert(schema.user).values({ id: "other", name: "Other", email: "other@example.invalid" });
+  await database.insert(schema.envelope).values([{ id: "other", userId: "other", name: "Other" }, { id: "mine", userId: owner, name: "Example category" }]);
+  await database.insert(schema.budgetAccount).values([{ id: "other-bank", name: "Other bank", kind: "checking", userId: "other" }, { id: "mine-bank", name: "Example checking", kind: "checking", userId: owner }]);
+  await database.insert(schema.ledgerTransaction).values([
+    { id: "other-deposit", accountId: "other-bank", userId: "other", kind: "income", date: "2026-12-21", amountCents: 1000, payee: "Other", source: "manual" },
+    { id: "mine-deposit", accountId: "mine-bank", userId: owner, kind: "income", date: "2026-12-21", amountCents: 1000, payee: "Example", source: "manual" },
+  ]);
+  expect(renderToStaticMarkup(await FillPage())).toContain("New fill");
+  expect(renderToStaticMarkup(await FillPage())).toContain("mine-deposit");
+  expect(renderToStaticMarkup(await FillPage())).not.toContain("other-deposit");
+  expect(renderToStaticMarkup(await BudgetSettingsPage())).toContain('value="2"');
+  expect(await saveFillAction(actorInput)).toEqual({ error: "Category not found." });
+  expect(await saveFillAction({ ...actorInput, depositId: "other-deposit", lines: [{ envelopeId: "mine", amountCents: 100 }] })).toEqual({ error: "Deposit is unavailable." });
+  expect(await getFills(owner)).toEqual([]);
+  expect(await ledger.getChangeLog(owner)).toEqual([]);
+  expect(await saveFillTargetAction(target)).toEqual({ error: "Category not found." });
+  expect(await saveFillTargetAction({ ...target, envelopeId: "mine", effectiveDate: "2026-12-01" })).toMatchObject({ ok: true });
+  expect(await saveFillTargetAction({ ...target, envelopeId: "mine", amountCents: 2000 })).toMatchObject({ ok: true, target: { effectiveDate: "2026-12-21", amountCents: 2000 } });
+  expect((await getCategoryTargets(owner, "2026-12-20")).categories[0].target).toMatchObject({ amountCents: 1000 });
+  expect(await saveFillsPerMonthAction(1.5)).toMatchObject({ error: expect.any(String) });
+  expect(await saveFillsPerMonthAction(3)).toEqual({ ok: true });
+  expect(await getFillsPerMonth(owner)).toEqual({ fillsPerMonth: 3 });
+  expect(renderToStaticMarkup(await BudgetSettingsPage())).toContain('value="3"');
+  expect(await saveFillAction({ ...actorInput, depositId: "mine-deposit", lines: [{ envelopeId: "mine", amountCents: 100 }] })).toMatchObject({ ok: true });
+  expect((await ledger.getBalances(owner)).availableCents).toBe(900);
 });
