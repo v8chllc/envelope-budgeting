@@ -262,7 +262,7 @@ describe.sequential("Cards reset server action", () => {
 
   it("offers Reset at every run step reached through Settings and the run operations", async () => {
     await signIn();
-    expect(await addEnvelope({ name: "Groceries", folderId: null })).toEqual({ ok: true });
+    expect(await addEnvelope({ name: "Groceries", folderId: null })).toEqual({ ok: true, id: expect.any(String) });
     const [category] = (await getBudgetTree())!.envelopes;
     const steps = ["Upload", "Reconcile", "Categorize", "Split ready", "Done"] as const;
     for (const [index, step] of steps.entries()) {
@@ -290,9 +290,9 @@ describe.sequential("Cards reset server action", () => {
 
   it.each(["Reconcile", "Done"])("deletes only the confirmed upload at %s and preserves saved settings", async (step) => {
     const { selected } = await setupCards();
-    expect(await addFolder({ name: "Food", parentFolderId: null })).toEqual({ ok: true });
+    expect(await addFolder({ name: "Food", parentFolderId: null })).toEqual({ ok: true, id: expect.any(String) });
     const [folder] = (await getBudgetTree())!.folders;
-    expect(await addEnvelope({ name: "Groceries", folderId: folder.id })).toEqual({ ok: true });
+    expect(await addEnvelope({ name: "Groceries", folderId: folder.id })).toEqual({ ok: true, id: expect.any(String) });
     const [category] = (await getBudgetTree())!.envelopes;
     expect(await addNote({ text: "Example Snack", amount: "20.00", date: "2026-11-02", envelopeId: category.id })).toEqual({ ok: true });
     // Import after creating the note so its source assignment is also present.

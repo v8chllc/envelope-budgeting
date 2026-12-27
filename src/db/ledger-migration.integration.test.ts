@@ -126,3 +126,28 @@ it("adds fills to a populated prior deployment without changing its ledger or br
   `);
   expect((await pool.query("select count(*)::int as count from change_log")).rows).toEqual([{ count: 2 }]);
 });
+
+it("widens the audit constraint on a populated preceding schema and preserves old writes", async () => {
+  await resetSchema();
+  await new PgDialect().migrate(migrations.slice(0, 14), db._.session as unknown as Parameters<PgDialect["migrate"]>[1], config);
+  await pool.query(`
+    insert into "user" (id, name, email) values ('owner','Example','owner@example.invalid');
+    insert into folder (id, name, user_id) values ('folder','Example folder','owner');
+    insert into change_log (id,user_id,actor_kind,actor_id,entity,entity_id)
+      values ('old-log','owner','user','owner','tag','tag');
+  `);
+  const before = (await pool.query("select * from change_log")).rows;
+  await migrate(db, config);
+  expect((await pool.query("select * from change_log")).rows).toEqual(before);
+  await pool.query(`
+    update folder set name = 'Renamed' where id = 'folder';
+    insert into change_log (id,user_id,actor_kind,actor_id,entity,entity_id)
+      values ('legacy','owner','user','owner','tag','tag'),
+        ('folder-log','owner','user','owner','folder','folder'),
+        ('category-log','owner','user','owner','envelope','category'),
+        ('merge-log','owner','user','owner','envelope_merge','category');
+  `);
+  expect((await pool.query("select count(*)::int as count from change_log")).rows).toEqual([{ count: 5 }]);
+  await expect(pool.query("delete from change_log")).rejects.toThrow("append-only");
+  await expect(pool.query("update change_log set actor_id = 'another'")).rejects.toThrow("append-only");
+});

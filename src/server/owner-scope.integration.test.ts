@@ -23,9 +23,9 @@ beforeEach(async () => {
 afterAll(async () => { await pool.end(); });
 
 async function seed(owner: string, remember = true) {
-  expect(await budget.addFolder(owner, { name: "Food", parentFolderId: null })).toEqual({ ok: true });
+  expect(await budget.addFolder(owner, { name: "Food", parentFolderId: null })).toEqual({ ok: true, id: expect.any(String) });
   const [folder] = (await budget.getBudgetTree(owner)).folders;
-  expect(await budget.addEnvelope(owner, { name: "Groceries", folderId: folder.id })).toEqual({ ok: true });
+  expect(await budget.addEnvelope(owner, { name: "Groceries", folderId: folder.id })).toEqual({ ok: true, id: expect.any(String) });
   const [category] = (await budget.getBudgetTree(owner)).envelopes;
   expect(await budget.addCard(owner, { name: "Example", format: "amex" })).toEqual({ ok: true });
   const [card] = await budget.getCards(owner);

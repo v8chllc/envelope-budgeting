@@ -8,7 +8,7 @@ import { deleteEnvelopeTargets } from "./target-operations-db";
 import { getDatabase } from "./database";
 import { appendChange, type LedgerActor, lockBudgetWrites, uniqueConstraint } from "./ledger-write";
 
-export type Result = { ok: true } | { error: string } | null;
+export type Result = { ok: true; id?: string } | { error: string } | null;
 type Transaction = Parameters<Parameters<ReturnType<typeof getDatabase>["transaction"]>[0]>[0];
 export type FolderInput = { name: string; parentFolderId: string | null };
 export type EnvelopeInput = { name: string; folderId: string | null };
@@ -72,7 +72,7 @@ export async function getCards(userId: string) {
   return (await getDatabase().select({ id: card.id, name: card.name, format: card.format }).from(card).where(eq(card.userId, userId))).sort(compareNames);
 }
 
-async function writeFolder(userId: string, input: FolderInput, mode: "add" | "edit", id?: string): Promise<Result> {
+async function writeFolder(userId: string, input: FolderInput, actor: LedgerActor, mode: "add" | "edit", id?: string): Promise<Result> {
   return mutate("folder", async (tx) => {
     const normalized = normalizeName(input?.name);
     if ("error" in normalized) return normalized;
@@ -80,42 +80,50 @@ async function writeFolder(userId: string, input: FolderInput, mode: "add" | "ed
     if (mode === "edit") {
       if (typeof id !== "string") return null;
       const folders = await tx.select().from(folder).where(eq(folder.userId, userId));
-      if (!folders.some((row) => row.id === id)) return null;
+      const before = folders.find((row) => row.id === id);
+      if (!before) return null;
       if (isFolderWithin(input.parentFolderId, id, folders)) return { error: "A folder can't move into itself or a folder inside it." };
-      await tx.update(folder).set({ name: normalized.name, parentFolderId: input.parentFolderId }).where(and(eq(folder.id, id), eq(folder.userId, userId)));
-    } else {
-      await tx.insert(folder).values({ id: randomUUID(), userId, name: normalized.name, parentFolderId: input.parentFolderId });
+      const [after] = await tx.update(folder).set({ name: normalized.name, parentFolderId: input.parentFolderId }).where(and(eq(folder.id, id), eq(folder.userId, userId))).returning();
+      await appendChange(tx, userId, actor, { entity: "folder", entityId: id, before, after });
+      return { ok: true };
     }
+    const [after] = await tx.insert(folder).values({ id: randomUUID(), userId, name: normalized.name, parentFolderId: input.parentFolderId }).returning();
+    await appendChange(tx, userId, actor, { entity: "folder", entityId: after.id, before: null, after });
+    return { ok: true, id: after.id };
+  });
+}
+export async function addFolder(userId: string, input: FolderInput, actor: LedgerActor = { kind: "user", id: userId }): Promise<Result> { return writeFolder(userId, input, actor, "add"); }
+export async function editFolder(userId: string, id: string, input: FolderInput, actor: LedgerActor = { kind: "user", id: userId }): Promise<Result> { return writeFolder(userId, input, actor, "edit", id); }
+export async function deleteFolder(userId: string, id: string, actor: LedgerActor = { kind: "user", id: userId }): Promise<Result> {
+  return mutate("folder", async (tx) => {
+    if (typeof id !== "string") return null;
+    const [before] = await tx.delete(folder).where(and(eq(folder.id, id), eq(folder.userId, userId))).returning();
+    if (!before) return null;
+    await appendChange(tx, userId, actor, { entity: "folder", entityId: id, before, after: null });
     return { ok: true };
   });
 }
-export async function addFolder(userId: string, input: FolderInput): Promise<Result> { return writeFolder(userId, input, "add"); }
-export async function editFolder(userId: string, id: string, input: FolderInput): Promise<Result> { return writeFolder(userId, input, "edit", id); }
-export async function deleteFolder(userId: string, id: string): Promise<Result> {
-  return mutate("folder", async (tx) => {
-    if (typeof id !== "string") return null;
-    const deleted = await tx.delete(folder).where(and(eq(folder.id, id), eq(folder.userId, userId))).returning({ id: folder.id });
-    return deleted.length ? { ok: true } : null;
-  });
-}
 
-async function writeEnvelope(userId: string, input: EnvelopeInput, mode: "add" | "edit", id?: string): Promise<Result> {
+async function writeEnvelope(userId: string, input: EnvelopeInput, actor: LedgerActor, mode: "add" | "edit", id?: string): Promise<Result> {
   return mutate("envelope", async (tx) => {
     const normalized = normalizeName(input?.name);
     if ("error" in normalized) return normalized;
     if (!validParent(input?.folderId) || !await parentExists(tx, userId, input.folderId)) return null;
     if (mode === "edit") {
       if (typeof id !== "string") return null;
-      const changed = await tx.update(envelope).set({ name: normalized.name, folderId: input.folderId }).where(and(eq(envelope.id, id), eq(envelope.userId, userId))).returning({ id: envelope.id });
-      if (!changed.length) return null;
-    } else {
-      await tx.insert(envelope).values({ id: randomUUID(), userId, name: normalized.name, folderId: input.folderId });
+      const [before] = await tx.select().from(envelope).where(and(eq(envelope.id, id), eq(envelope.userId, userId)));
+      if (!before) return null;
+      const [after] = await tx.update(envelope).set({ name: normalized.name, folderId: input.folderId }).where(and(eq(envelope.id, id), eq(envelope.userId, userId))).returning();
+      await appendChange(tx, userId, actor, { entity: "envelope", entityId: id, before, after });
+      return { ok: true };
     }
-    return { ok: true };
+    const [after] = await tx.insert(envelope).values({ id: randomUUID(), userId, name: normalized.name, folderId: input.folderId }).returning();
+    await appendChange(tx, userId, actor, { entity: "envelope", entityId: after.id, before: null, after });
+    return { ok: true, id: after.id };
   });
 }
-export async function addEnvelope(userId: string, input: EnvelopeInput): Promise<Result> { return writeEnvelope(userId, input, "add"); }
-export async function editEnvelope(userId: string, id: string, input: EnvelopeInput): Promise<Result> { return writeEnvelope(userId, input, "edit", id); }
+export async function addEnvelope(userId: string, input: EnvelopeInput, actor: LedgerActor = { kind: "user", id: userId }): Promise<Result> { return writeEnvelope(userId, input, actor, "add"); }
+export async function editEnvelope(userId: string, id: string, input: EnvelopeInput, actor: LedgerActor = { kind: "user", id: userId }): Promise<Result> { return writeEnvelope(userId, input, actor, "edit", id); }
 export async function deleteEnvelope(userId: string, id: string, actor: LedgerActor = { kind: "user", id: userId }): Promise<Result> {
   return mutate("envelope", async (tx) => {
     if (typeof id !== "string") return null;
@@ -144,8 +152,10 @@ export async function deleteEnvelope(userId: string, id: string, actor: LedgerAc
       });
     }
     await deleteEnvelopeTargets(tx, userId, id, actor);
-    const deleted = await tx.delete(envelope).where(and(eq(envelope.id, id), eq(envelope.userId, userId))).returning({ id: envelope.id });
-    return deleted.length ? { ok: true } : null;
+    const [before] = await tx.delete(envelope).where(and(eq(envelope.id, id), eq(envelope.userId, userId))).returning();
+    if (!before) return null;
+    await appendChange(tx, userId, actor, { entity: "envelope", entityId: id, before, after: null });
+    return { ok: true };
   });
 }
 

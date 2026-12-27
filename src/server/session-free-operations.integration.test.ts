@@ -21,7 +21,7 @@ beforeEach(async () => {
 afterAll(async () => { await pool.end(); });
 
 it("takes a synthetic card from upload to Done without a session", async () => {
-  expect(await addEnvelope(userId, { name: "Example category", folderId: null })).toEqual({ ok: true });
+  expect(await addEnvelope(userId, { name: "Example category", folderId: null })).toEqual({ ok: true, id: expect.any(String) });
   expect(await addCard(userId, { name: "Example Amex", format: "amex" })).toEqual({ ok: true });
   const [category] = (await getBudgetTree(userId)).envelopes;
   const [card] = await getCards(userId);

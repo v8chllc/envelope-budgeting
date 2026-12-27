@@ -8,7 +8,7 @@ import * as actions from "./ledger-operations";
 import { getFills, getFillView, saveFill } from "./fill-operations-db";
 import { getBudgetView } from "./budget-view-db";
 import { setCategoryTarget } from "./target-operations-db";
-import { deleteCard, deleteEnvelope } from "./budget-operations-db";
+import { addFolder, editFolder, deleteFolder, addEnvelope, editEnvelope, deleteCard, deleteEnvelope } from "./budget-operations-db";
 
 const state = vi.hoisted(() => ({ owner: null as string | null }));
 vi.mock("server-only", () => ({}));
@@ -779,4 +779,25 @@ it("keeps a fill when its deposit batch is undone, logging the cleared deposit",
   expect(await ledger.undoBatch("a", batch.batchId)).toEqual({ ok: true });
   expect(await getFills("a")).toEqual([expect.objectContaining({ depositId: null, lines: [expect.objectContaining({ amountCents: 50 })] })]);
   expect((await database.select().from(schema.changeLog)).filter((row) => row.entity === "fill")).toContainEqual(expect.objectContaining({ batchId: batch.batchId }));
+});
+
+it("invalidates import previews on every folder and category mutation", async () => {
+  const { account } = await seed();
+  const actor = { kind: "mcp", id: "example-key-id" } as const;
+  const row = { accountId: account.id, kind: "income", date: "2026-12-20", payee: "Example refund", amountCents: 400,
+    source: "example-bank", lines: [{ envelopeId: null, amountCents: 400 }] };
+  let folderId = "";
+  let categoryId = "";
+  for (const operation of [
+    async () => { const result = await addFolder("a", { name: "Example folder", parentFolderId: null }); if (result && "ok" in result) folderId = result.id!; return result; },
+    () => editFolder("a", folderId, { name: "Renamed", parentFolderId: null }),
+    async () => { const result = await addEnvelope("a", { name: "Example category", folderId }); if (result && "ok" in result) categoryId = result.id!; return result; },
+    () => editEnvelope("a", categoryId, { name: "Renamed", folderId: null }),
+    () => deleteEnvelope("a", categoryId),
+    () => deleteFolder("a", folderId),
+  ]) {
+    const preview = await ledger.previewImport("a", [row]);
+    expect(await operation()).toMatchObject({ ok: true });
+    await unchanged(() => ledger.saveImportPreview("a", preview.previewId, actor), { error: "The ledger changed since this preview." });
+  }
 });

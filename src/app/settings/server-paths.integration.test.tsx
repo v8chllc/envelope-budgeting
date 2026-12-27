@@ -94,9 +94,9 @@ describe.sequential("Settings exported page paths", () => {
   it("redirects authenticated Settings root to Categories and renders operation-created data on both pages", async () => {
     await signIn();
     await expect(SettingsPage()).rejects.toThrow(/^REDIRECT \/settings\/categories$/);
-    expect(await addFolder({ name: "Food", parentFolderId: null })).toEqual({ ok: true });
+    expect(await addFolder({ name: "Food", parentFolderId: null })).toEqual({ ok: true, id: expect.any(String) });
     const [food] = (await getBudgetTree())!.folders;
-    expect(await addEnvelope({ name: "Groceries", folderId: food.id })).toEqual({ ok: true });
+    expect(await addEnvelope({ name: "Groceries", folderId: food.id })).toEqual({ ok: true, id: expect.any(String) });
     expect(await addCard({ name: "Example card", format: "amex" })).toEqual({ ok: true });
     const categories = renderToStaticMarkup(await CategoriesPage());
     expect(categories).toContain("Food"); expect(categories).toContain("Groceries");

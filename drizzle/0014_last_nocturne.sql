@@ -1,0 +1,3 @@
+SELECT pg_advisory_xact_lock(169883, 2);--> statement-breakpoint
+ALTER TABLE "change_log" DROP CONSTRAINT "change_log_entity_valid";--> statement-breakpoint
+ALTER TABLE "change_log" ADD CONSTRAINT "change_log_entity_valid" CHECK ("change_log"."entity" in ('account', 'tag', 'category_tag', 'card_defaults', 'transaction', 'batch', 'envelope_target', 'fill', 'budget_setting', 'folder', 'envelope', 'envelope_merge'));
