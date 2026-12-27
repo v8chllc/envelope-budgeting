@@ -283,3 +283,17 @@ it("rolls back a folder addition and category edit when the audit insert fails",
     await pool.query("drop trigger fail_budget_log on change_log; drop function fail_budget_log()");
   }
 });
+
+it("retains Settings deletion behavior for a legacy foreign tag link", async () => {
+  await signIn();
+  const { groceries } = await seed();
+  const [owner] = await database.select().from(schema.user);
+  await database.insert(schema.user).values({ id: "other", name: "Example other", email: "other@example.invalid" });
+  await database.insert(schema.tag).values({ id: "foreign-tag", name: "Example foreign tag", userId: "other" });
+  await database.insert(schema.categoryTag).values({ envelopeId: groceries.id, tagId: "foreign-tag" });
+  expect(await deleteEnvelope(groceries.id)).toEqual({ ok: true });
+  expect(await database.select().from(schema.categoryTag)).toEqual([]);
+  expect(await database.select().from(schema.changeLog)).toContainEqual(expect.objectContaining({
+    userId: "other", actorKind: "user", actorId: owner.id, entity: "category_tag", before: { envelopeId: groceries.id, tagId: "foreign-tag" }, after: null,
+  }));
+});
