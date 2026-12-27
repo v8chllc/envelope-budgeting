@@ -168,7 +168,8 @@ accounts or summarize transactions. The server includes these read-only tools:
 
 Account, tag, batch, transaction, category and balance reads use the key owner's data.
 Amounts and balances are in whole cents. The server also supports transaction
-imports, reconciliation, entry and setup. See the [MCP tools and safeguards](docs/budget-model.md#mcp-tools-and-safeguards).
+imports, reconciliation, entry and setup, including folder and category
+management and category merging. See the [MCP tools and safeguards](docs/budget-model.md#mcp-tools-and-safeguards).
 
 Open **Settings › Claude** to see when the key was created and last used.
 Choose **Replace key** and confirm to revoke the old key immediately. Copy the

@@ -119,8 +119,9 @@ creates one ledger transaction from the current split and links it to the run.
 
 ### Change log and batch undo
 
-Each write to accounts, tags, category links, card defaults, transactions
-(including their lines), import batches, fills and Budget settings appends
+Each write to accounts, tags, folders, categories (including merges), category
+links, card defaults, transactions (including their lines), import batches,
+fills and Budget settings appends
 a `change_log` entry with the owning user, actor kind and ID, timestamp,
 optional batch ID, affected
 entity and its before and after values. Actor kinds identify a user, MCP key,
@@ -128,7 +129,11 @@ import or system. A create has a null before value and a deletion a null after
 value. The change and its log entry commit together under the shared budget
 transaction lock. If logging fails, the write rolls back. The application does
 not update or delete logs, and the database rejects row updates and deletes on
-the change log.
+the change log. Folder and category entries use the entities `folder` and
+`envelope`; a merge additionally uses `envelope_merge` to record the source,
+target and before and after values of every moved mapping, note and card row.
+Removed category tag links retain their own `category_tag` entries. Folder
+and category changes from Settings or MCP make open import previews stale.
 
 An `import_batch` groups transactions saved in one atomic operation. Invalid
 members or duplicate source IDs refuse the entire batch. Undo removes the
@@ -298,12 +303,37 @@ The stateless `/api/mcp` endpoint authenticates the current Bearer key. It
 takes the owner and audit actor from that authentication, never from tool
 arguments. Revoked keys and keys whose owners are no longer allowlisted
 are refused. Read tools, including categories and balances, return only the
-key owner's data. Writes use the same validated ledger operations as
+key owner's data. Writes use the same validated budget and ledger operations as
 the application, restricted to the key owner's records. Foreign category or
 card references are treated as not found on writes.
-Ledger mutations and their change-log records commit together under the
+Budget and ledger mutations and their change-log records commit together under the
 budget write lock. The audit actor is `mcp` with the key's ID, never the
 credential or its hash. Unexpected database errors return fixed messages.
+
+### Folders and categories
+
+| Tool | Inputs and result |
+| --- | --- |
+| `add_folder` | `name`, `parentFolderId` (nullable). Creates a folder and returns `{ok: true, id}`. |
+| `edit_folder` | `id`, `name`, `parentFolderId` (nullable). Renames and moves a folder with its contents. Returns `{ok: true}`. |
+| `delete_folder` | `id`. Deletes an empty folder. Returns `{ok: true}`. Refused when the folder contains folders or categories. |
+| `add_category` | `name`, `folderId` (nullable). Creates a category and returns `{ok: true, id}`. |
+| `edit_category` | `envelopeId`, `name`, `folderId` (nullable). Renames and moves a category. Returns `{ok: true}`. |
+| `delete_category` | `envelopeId`. Deletes an unused category and its tag links and targets. Returns `{ok: true}`. Refused when a transaction, fill, mapping, note or current card row uses it. |
+| `merge_category` | `sourceEnvelopeId`, `targetEnvelopeId`. Moves the source's mappings, notes and current card rows to the target and deletes the source. Returns `{ok: true}`. Refused when the source has any transaction, fill or target, or when both IDs name the same category. Refused when the source has inaccessible dependent records or tag links. |
+
+All add and edit fields are required. Use a null parent or folder ID for the
+top level. Names must be nonempty and at most 100 characters after trimming.
+Names are case-insensitively unique among folders or categories of the same
+kind at the same level. A folder cannot move into itself or its descendants.
+Missing or foreign records or parents are refused as not found. Refusals use
+the existing Settings validation messages where applicable.
+
+A merge can't be undone. The target keeps its own name, folder, tags and
+targets. The source's tag links are removed and logged. Current card rows
+keep their open state and category source, and their runs keep the balance
+and done state. Split totals reflect the moved rows under the target. All
+moves, deletions and log entries commit together in one transaction.
 
 ### Envelope targets
 
