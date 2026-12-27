@@ -6,7 +6,9 @@ import { Pool } from "pg";
 import { afterAll, beforeEach, expect, it, vi } from "vitest";
 import { localTestDatabaseUrl } from "../../../../tests/support/local-test-db";
 import * as schema from "@/db/schema";
-import { getBudgetTree } from "@/server/budget-operations-db";
+import { addCard, getBudgetTree, getCards } from "@/server/budget-operations-db";
+import { addNote, getMappings, getNotes } from "@/server/category-rules-db";
+import * as runs from "@/server/run-operations-db";
 import { saveFill } from "@/server/fill-operations-db";
 import * as ledger from "@/server/ledger-operations-db";
 import { createMcpKey, getMcpKeyMetadata, replaceMcpKey } from "@/server/mcp-keys-db";
@@ -79,7 +81,7 @@ async function requiredKey(owner: string) {
 }
 
 async function snapshot(includeKeys = true) {
-  const tables = ["user", "folder", "envelope", "envelope_target", "tag", "budget_account", "category_tag", "card", "import_preview", "import_batch", "ledger_transaction", "transaction_line", "fill_line", "fill", "budget_setting", "change_log", "session", "verification", "rate_limit", "account"];
+  const tables = ["user", "folder", "envelope", "envelope_target", "tag", "budget_account", "category_tag", "card", "run", "run_row", "payee_mapping", "transaction_note", "import_preview", "import_batch", "ledger_transaction", "transaction_line", "fill_line", "fill", "budget_setting", "change_log", "session", "verification", "rate_limit", "account"];
   if (includeKeys) tables.push("mcp_key");
   return JSON.stringify(await Promise.all(tables.map(async table => (await pool.query(`SELECT * FROM "${table}" ORDER BY 1, 2`)).rows)));
 }
@@ -689,4 +691,133 @@ it("refuses incomplete edits, invalid tree changes, foreign records and in-use d
   } finally {
     await client.close();
   }
+});
+
+async function mergeFixture(client: Client) {
+  const source = (await data(client, "add_category", { name: "Example source", folderId: "folder-a" })).id as string;
+  const target = (await data(client, "add_category", { name: "Example destination", folderId: null })).id as string;
+  expect(await addCard("a", { name: "Example card", format: "amex" })).toEqual({ ok: true });
+  const [card] = await getCards("a");
+  const csv = "Date,Description,Amount\n11/13/2026,Example shop,10\n11/14/2026,Example shop,20\n11/15/2026,Example shop,99";
+  expect(await runs.loadRun("a", card.id, csv, 3000)).toEqual({ ok: true });
+  let loaded = await runs.getReconcile("a", card.id);
+  if (loaded.kind !== "run") throw new Error("Expected run");
+  const row = loaded.rows.find(row => row.amountCents === 1000)!;
+  expect(await runs.setRowOpen("a", card.id, row.id, true)).toEqual({ ok: true });
+  expect(await runs.setRowEnvelope("a", card.id, row.id, source, true)).toEqual({ ok: true });
+  expect(await addNote("a", { text: "Example shop", envelopeId: source, amount: "20", date: "2026-11-14" })).toEqual({ ok: true });
+  // Reload with the app's saved mapping and note to exercise category provenance.
+  expect(await runs.loadRun("a", card.id, csv, 3000)).toEqual({ ok: true });
+  loaded = await runs.getReconcile("a", card.id);
+  if (loaded.kind !== "run") throw new Error("Expected run");
+  for (const item of loaded.rows.filter(row => row.amountCents !== 9900)) {
+    expect(await runs.setRowOpen("a", card.id, item.id, true)).toEqual({ ok: true });
+  }
+  expect(await runs.markRunDone("a", card.id, loaded.run.id)).toEqual({ ok: true });
+  expect(await data(client, "set_category_tag", { envelopeId: source, tagId: "tag-a", assigned: true })).toEqual({ ok: true });
+  const otherTag = await ledger.addTag("a", { name: "Example destination tag" });
+  expect(otherTag).toEqual({ ok: true });
+  const targetTag = (await ledger.getTags("a")).find(tag => tag.name === "Example destination tag")!;
+  expect(await data(client, "set_category_tag", { envelopeId: target, tagId: targetTag.id, assigned: true })).toEqual({ ok: true });
+  expect(await data(client, "set_category_target", { envelopeId: target, effectiveDate: "2026-12-01", amountCents: 3000, cadence: "monthly" })).toEqual({ ok: true });
+  return { source, target, cardId: card.id, targetTagId: targetTag.id };
+}
+
+it("merges mappings, notes and current card rows atomically, preserving split, completion and destination settings", async () => {
+  const client = await connect(await requiredKey("a"));
+  try {
+    const { source, target, cardId, targetTagId } = await mergeFixture(client);
+    const before = await runs.getReconcile("a", cardId);
+    if (before.kind !== "run") throw new Error("Expected run");
+    expect(before.rows.map(row => row.categorySource).sort()).toEqual(["mapping", "mapping", "note"]);
+    const splitBefore = await runs.getSplit("a", cardId);
+    expect(splitBefore).toMatchObject({ run: { step: "Done", balanceCents: 3000, openTotalCents: 3000 }, categories: [{ id: source, amountCents: 3000 }] });
+    const mappings = (await getMappings("a")).rows;
+    const notes = (await getNotes("a")).rows;
+    expect(mappings).toHaveLength(1);
+    expect(notes).toHaveLength(1);
+    const destination = (await getBudgetTree("a")).envelopes.find(row => row.id === target);
+    const targets = await data(client, "get_category_targets", { envelopeId: target, asOf: "2026-12-15" });
+    const preview = await data(client, "preview_import", { rows: [importedRow] });
+
+    expect(await data(client, "merge_category", { sourceEnvelopeId: source, targetEnvelopeId: target })).toEqual({ ok: true });
+    const after = await runs.getReconcile("a", cardId);
+    expect(after).toEqual({ ...before, rows: before.rows.map(row => ({ ...row, envelopeId: target })) });
+    const split = await runs.getSplit("a", cardId);
+    expect(split).toMatchObject({ run: { step: "Done", balanceCents: 3000, openTotalCents: 3000 }, categories: [{ id: target, amountCents: 3000 }], totalCents: 3000 });
+    expect((await getMappings("a")).rows).toEqual(mappings.map(row => ({ ...row, envelopeId: target })));
+    expect((await getNotes("a")).rows).toEqual(notes.map(row => ({ ...row, envelopeId: target })));
+    const tree = await data(client, "get_categories");
+    expect(tree.envelopes.find((row: { id: string }) => row.id === source)).toBeUndefined();
+    expect(tree.envelopes.find((row: { id: string }) => row.id === target)).toEqual(destination);
+    expect(await data(client, "get_category_targets", { envelopeId: target, asOf: "2026-12-15" })).toEqual(targets);
+    expect(await database.select().from(schema.categoryTag)).toEqual([{ envelopeId: target, tagId: targetTagId }]);
+    await refused(client, "save_import", { previewId: preview.previewId }, "The ledger changed since this preview.");
+
+    const [{ id: keyId }] = await database.select({ id: schema.mcpKey.id }).from(schema.mcpKey);
+    const logs = await ledger.getChangeLog("a");
+    expect(logs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ entity: "envelope", entityId: source, actorKind: "mcp", actorId: keyId, after: null }),
+      expect.objectContaining({ entity: "category_tag", actorKind: "mcp", actorId: keyId, before: { envelopeId: source, tagId: "tag-a" }, after: null }),
+      expect.objectContaining({
+        entity: "envelope_merge", entityId: source, actorKind: "mcp", actorId: keyId,
+        before: expect.objectContaining({ source: expect.objectContaining({ id: source }), target: expect.objectContaining({ id: target }),
+          mappings: [expect.objectContaining({ id: mappings[0].id, envelopeId: source })],
+          notes: [expect.objectContaining({ id: notes[0].id, envelopeId: source })],
+          rows: expect.arrayContaining(before.rows.map(row => expect.objectContaining({ id: row.id, envelopeId: source }))) }),
+        after: expect.objectContaining({ source: null, target: expect.objectContaining({ id: target }),
+          mappings: [expect.objectContaining({ id: mappings[0].id, envelopeId: target })],
+          notes: [expect.objectContaining({ id: notes[0].id, envelopeId: target })],
+          rows: expect.arrayContaining(before.rows.map(row => expect.objectContaining({ id: row.id, envelopeId: target }))) }),
+      }),
+    ]));
+  } finally { await client.close(); }
+});
+
+it("refuses merge blockers, self and foreign categories without changing either owner", async () => {
+  const client = await connect(await requiredKey("a"));
+  try {
+    const target = (await data(client, "add_category", { name: "Example destination", folderId: null })).id;
+    const merge = (sourceEnvelopeId: string, targetEnvelopeId: string, message: string) => refused(client, "merge_category", { sourceEnvelopeId, targetEnvelopeId }, message);
+    await merge("travel", target, "Record not found.");
+    await merge(target, "travel", "Record not found.");
+    await merge("travel", "travel", "Record not found.");
+    await merge(target, target, "A category can't be merged into itself.");
+    await merge("food", target, "This category is used by a transaction and can't be merged.");
+    const fillCategory = (await data(client, "add_category", { name: "Example fill category", folderId: null })).id;
+    expect(await saveFill("a", { kind: "user", id: "a" }, { name: "Example fill", date: "2026-12-03", depositId: "income", lines: [{ envelopeId: fillCategory, amountCents: 100 }] })).toMatchObject({ ok: true });
+    await merge(fillCategory, target, "This category is used by a fill and can't be merged.");
+    const targetCategory = (await data(client, "add_category", { name: "Example target category", folderId: null })).id;
+    expect(await data(client, "set_category_target", { envelopeId: targetCategory, effectiveDate: "2027-01-01", amountCents: 100, cadence: "monthly" })).toEqual({ ok: true });
+    await merge(targetCategory, target, "This category has a target and can't be merged.");
+    const foreignMappingCategory = (await data(client, "add_category", { name: "Example inconsistent category", folderId: null })).id;
+    await database.insert(schema.payeeMapping).values({ id: "foreign-mapping", text: "Example foreign mapping", userId: "b", envelopeId: foreignMappingCategory });
+    await merge(foreignMappingCategory, target, "This category is used by an inaccessible mapping and can't be merged.");
+    const foreignNoteCategory = (await data(client, "add_category", { name: "Example inconsistent note category", folderId: null })).id;
+    await database.insert(schema.transactionNote).values({ id: "foreign-note", text: "Example foreign note", userId: "b", envelopeId: foreignNoteCategory, date: "2026-12-01", amountCents: 100 });
+    await merge(foreignNoteCategory, target, "This category is used by an inaccessible note and can't be merged.");
+    const foreignRowCategory = (await data(client, "add_category", { name: "Example inconsistent row category", folderId: null })).id;
+    await database.insert(schema.card).values({ id: "foreign-card", userId: "b", name: "Example foreign card", format: "amex" });
+    await database.insert(schema.run).values({ id: "foreign-run", cardId: "foreign-card", balanceCents: 100 });
+    await database.insert(schema.runRow).values({ id: "foreign-row", runId: "foreign-run", position: 0, date: "2026-12-01", description: "Example foreign row", amountCents: 100, open: true, envelopeId: foreignRowCategory });
+    await merge(foreignRowCategory, target, "This category is used in an inaccessible card's latest run and can't be merged.");
+    const foreignTagCategory = (await data(client, "add_category", { name: "Example inconsistent tag category", folderId: null })).id;
+    await database.insert(schema.categoryTag).values({ envelopeId: foreignTagCategory, tagId: "tag-b" });
+    await merge(foreignTagCategory, target, "This category is linked to an inaccessible tag and can't be merged.");
+  } finally { await client.close(); }
+});
+
+it("rolls back all merge changes when the merge audit entry fails", async () => {
+  const client = await connect(await requiredKey("a"));
+  try {
+    const { source, target } = await mergeFixture(client);
+    await pool.query(`create function fail_merge_log() returns trigger language plpgsql as $$begin
+      if new.entity = 'envelope_merge' then raise exception 'synthetic audit failure'; end if; return new; end;$$;
+      create trigger fail_merge_log before insert on change_log for each row execute function fail_merge_log()`);
+    try {
+      await refused(client, "merge_category", { sourceEnvelopeId: source, targetEnvelopeId: target }, "Unable to process budget operation.");
+    } finally {
+      await pool.query("drop trigger fail_merge_log on change_log; drop function fail_merge_log()");
+    }
+  } finally { await client.close(); }
 });

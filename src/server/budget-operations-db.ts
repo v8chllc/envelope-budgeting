@@ -1,7 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { and, eq, sql } from "drizzle-orm";
-import { budgetAccount, card, categoryTag, envelope, fillLine, folder, payeeMapping, runRow, tag, transactionLine, transactionNote } from "../db/budget-schema";
+import { and, eq, getTableColumns, sql } from "drizzle-orm";
+import { budgetAccount, card, categoryTag, envelope, envelopeTarget, fillLine, folder, payeeMapping, run, runRow, tag, transactionLine, transactionNote } from "../db/budget-schema";
 import { normalizeName } from "../lib/budget-name";
 import { compareNames, isFolderWithin } from "../lib/budget-tree";
 import { deleteEnvelopeTargets } from "./target-operations-db";
@@ -143,18 +143,69 @@ export async function deleteEnvelope(userId: string, id: string, actor: LedgerAc
     if ((await tx.select({ id: runRow.id }).from(runRow).where(eq(runRow.envelopeId, id)).limit(1)).length) {
       return { error: "This category is used in a card's latest run and can't be deleted." };
     }
-    const links = await tx.select({ envelopeId: categoryTag.envelopeId, tagId: categoryTag.tagId, owner: tag.userId })
-      .from(categoryTag).innerJoin(tag, eq(categoryTag.tagId, tag.id)).where(eq(categoryTag.envelopeId, id));
-    await tx.delete(categoryTag).where(eq(categoryTag.envelopeId, id));
-    for (const { owner, ...link } of links) {
-      await appendChange(tx, owner, actor, {
-        entity: "category_tag", entityId: JSON.stringify([id, link.tagId]), before: link, after: null,
-      });
-    }
+    await removeCategoryTags(tx, id, actor, await categoryTagLinks(tx, id));
     await deleteEnvelopeTargets(tx, userId, id, actor);
     const [before] = await tx.delete(envelope).where(and(eq(envelope.id, id), eq(envelope.userId, userId))).returning();
     if (!before) return null;
     await appendChange(tx, userId, actor, { entity: "envelope", entityId: id, before, after: null });
+    return { ok: true };
+  });
+}
+
+async function categoryTagLinks(tx: Transaction, id: string) {
+  return tx.select({ envelopeId: categoryTag.envelopeId, tagId: categoryTag.tagId, owner: tag.userId })
+    .from(categoryTag).innerJoin(tag, eq(categoryTag.tagId, tag.id)).where(eq(categoryTag.envelopeId, id));
+}
+
+async function removeCategoryTags(tx: Transaction, id: string, actor: LedgerActor, links: Awaited<ReturnType<typeof categoryTagLinks>>) {
+  await tx.delete(categoryTag).where(eq(categoryTag.envelopeId, id));
+  for (const { owner, ...link } of links) {
+    await appendChange(tx, owner, actor, {
+      entity: "category_tag", entityId: JSON.stringify([id, link.tagId]), before: link, after: null,
+    });
+  }
+}
+
+export async function mergeEnvelope(userId: string, sourceId: string, targetId: string, actor: LedgerActor = { kind: "user", id: userId }): Promise<Result> {
+  return mutate("envelope", async (tx) => {
+    if (typeof sourceId !== "string" || typeof targetId !== "string") return null;
+    const [source] = await tx.select().from(envelope).where(and(eq(envelope.id, sourceId), eq(envelope.userId, userId)));
+    const [target] = await tx.select().from(envelope).where(and(eq(envelope.id, targetId), eq(envelope.userId, userId)));
+    if (!source || !target) return null;
+    if (sourceId === targetId) return { error: "A category can't be merged into itself." };
+    if ((await tx.select({ id: fillLine.fillId }).from(fillLine).where(eq(fillLine.envelopeId, sourceId)).limit(1)).length) {
+      return { error: "This category is used by a fill and can't be merged." };
+    }
+    if ((await tx.select({ id: transactionLine.transactionId }).from(transactionLine).where(eq(transactionLine.envelopeId, sourceId)).limit(1)).length) {
+      return { error: "This category is used by a transaction and can't be merged." };
+    }
+    if ((await tx.select({ id: envelopeTarget.envelopeId }).from(envelopeTarget).where(eq(envelopeTarget.envelopeId, sourceId)).limit(1)).length) {
+      return { error: "This category has a target and can't be merged." };
+    }
+    const mappings = await tx.select().from(payeeMapping).where(eq(payeeMapping.envelopeId, sourceId));
+    const notes = await tx.select().from(transactionNote).where(eq(transactionNote.envelopeId, sourceId));
+    const ownedRows = await tx.select({ row: getTableColumns(runRow), owner: card.userId }).from(runRow)
+      .innerJoin(run, eq(runRow.runId, run.id)).innerJoin(card, eq(run.cardId, card.id)).where(eq(runRow.envelopeId, sourceId));
+    const links = await categoryTagLinks(tx, sourceId);
+    // Legacy foreign references cannot be reassigned or exposed in the audit.
+    if (mappings.some(row => row.userId !== userId)) return { error: "This category is used by an inaccessible mapping and can't be merged." };
+    if (notes.some(row => row.userId !== userId)) return { error: "This category is used by an inaccessible note and can't be merged." };
+    if (ownedRows.some(row => row.owner !== userId)) return { error: "This category is used in an inaccessible card's latest run and can't be merged." };
+    if (links.some(link => link.owner !== userId)) return { error: "This category is linked to an inaccessible tag and can't be merged." };
+    const rows = ownedRows.map(({ row }) => row);
+
+    const movedMappings = await tx.update(payeeMapping).set({ envelopeId: targetId }).where(eq(payeeMapping.envelopeId, sourceId)).returning();
+    const movedNotes = await tx.update(transactionNote).set({ envelopeId: targetId }).where(eq(transactionNote.envelopeId, sourceId)).returning();
+    // Only the category reference changes; do not reset completion or provenance.
+    const movedRows = await tx.update(runRow).set({ envelopeId: targetId }).where(eq(runRow.envelopeId, sourceId)).returning();
+    await removeCategoryTags(tx, sourceId, actor, links);
+    await tx.delete(envelope).where(and(eq(envelope.id, sourceId), eq(envelope.userId, userId)));
+    await appendChange(tx, userId, actor, { entity: "envelope", entityId: sourceId, before: source, after: null });
+    await appendChange(tx, userId, actor, {
+      entity: "envelope_merge", entityId: sourceId,
+      before: { source, target, mappings, notes, rows },
+      after: { source: null, target, mappings: movedMappings, notes: movedNotes, rows: movedRows },
+    });
     return { ok: true };
   });
 }

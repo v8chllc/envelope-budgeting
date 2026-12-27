@@ -78,6 +78,10 @@ export function registerWriteTools(server: McpServer, userId: string, keyId: str
     description: "Delete an unused category.",
     inputSchema: z.strictObject({ envelopeId: id }), annotations,
   }, ({ envelopeId }) => toolResult(() => budget.deleteEnvelope(userId, envelopeId, actor)));
+  server.registerTool("merge_category", {
+    description: "Irreversibly merge a source category into a target, moving its mappings, notes and current card rows. The source cannot have transactions, fills or targets.",
+    inputSchema: z.strictObject({ sourceEnvelopeId: id, targetEnvelopeId: id }), annotations,
+  }, ({ sourceEnvelopeId, targetEnvelopeId }) => toolResult(() => budget.mergeEnvelope(userId, sourceEnvelopeId, targetEnvelopeId, actor)));
   server.registerTool("delete_fill", {
     description: "Delete a saved fill and return its amounts to Available.",
     inputSchema: identified, annotations,
