@@ -613,3 +613,80 @@ it("refuses fill creation atomically when a category balance would exceed the su
     lines: [{ envelopeId: "food", amountCents: 1 }] })).toEqual({ error: "Calculated balance exceeds the supported whole-cent range." });
   expect(await snapshot(false)).toBe(before);
 });
+
+it("creates, renames, moves and deletes folders and categories through MCP with key-attributed audits", async () => {
+  const client = await connect(await requiredKey("a"));
+  try {
+    const root = await data(client, "add_folder", { name: "Example root", parentFolderId: null });
+    const nested = await data(client, "add_folder", { name: "Example nested", parentFolderId: root.id });
+    const category = await data(client, "add_category", { name: "Example category", folderId: nested.id });
+    for (const result of [root, nested, category]) expect(result).toEqual({ ok: true, id: expect.any(String) });
+    let tree = await data(client, "get_categories");
+    expect(tree.folders).toEqual(expect.arrayContaining([
+      { id: root.id, name: "Example root", parentFolderId: null },
+      { id: nested.id, name: "Example nested", parentFolderId: root.id },
+    ]));
+    expect(tree.envelopes).toContainEqual({ id: category.id, name: "Example category", folderId: nested.id });
+
+    expect(await data(client, "edit_folder", { id: nested.id, name: "Moved folder", parentFolderId: "folder-a" })).toEqual({ ok: true });
+    tree = await data(client, "get_categories");
+    expect(tree.folders).toContainEqual({ id: nested.id, name: "Moved folder", parentFolderId: "folder-a" });
+    expect(tree.envelopes).toContainEqual({ id: category.id, name: "Example category", folderId: nested.id });
+    expect(await data(client, "edit_folder", { id: nested.id, name: "Moved again", parentFolderId: null })).toEqual({ ok: true });
+    expect(await data(client, "edit_category", { envelopeId: category.id, name: "Moved category", folderId: root.id })).toEqual({ ok: true });
+    expect((await data(client, "get_categories")).envelopes).toContainEqual({ id: category.id, name: "Moved category", folderId: root.id });
+    expect(await data(client, "edit_category", { envelopeId: category.id, name: "Top category", folderId: null })).toEqual({ ok: true });
+    tree = await data(client, "get_categories");
+    expect(tree.folders).toContainEqual({ id: nested.id, name: "Moved again", parentFolderId: null });
+    expect(tree.envelopes).toContainEqual({ id: category.id, name: "Top category", folderId: null });
+    expect(await data(client, "delete_folder", { id: root.id })).toEqual({ ok: true });
+    expect(await data(client, "delete_folder", { id: nested.id })).toEqual({ ok: true });
+    expect(await data(client, "delete_category", { envelopeId: category.id })).toEqual({ ok: true });
+    tree = await data(client, "get_categories");
+    expect(tree.folders).toEqual([{ id: "folder-a", name: "Home", parentFolderId: null }]);
+    expect(tree.envelopes).toHaveLength(2);
+    await expectMcpLogs();
+    const logs = await ledger.getChangeLog("a");
+    expect(logs).toHaveLength(10);
+    expect(logs).toContainEqual(expect.objectContaining({ entity: "envelope", entityId: category.id, after: null, before: expect.objectContaining({ name: "Top category" }) }));
+  } finally {
+    await client.close();
+  }
+});
+
+it("refuses incomplete edits, invalid tree changes, foreign records and in-use deletes without changing budget data", async () => {
+  const client = await connect(await requiredKey("a"));
+  try {
+    for (const [name, args] of [
+      ["edit_folder", { id: "folder-a", name: "New" }],
+      ["edit_folder", { id: "folder-a", parentFolderId: null }],
+      ["edit_category", { envelopeId: "food", name: "New" }],
+      ["edit_category", { envelopeId: "food", folderId: null }],
+    ] as const) {
+      const before = await snapshot(false);
+      expect((await client.callTool({ name, arguments: args })).isError).toBe(true);
+      expect(await snapshot(false)).toBe(before);
+    }
+    const unused = await data(client, "add_category", { name: "Example mapped", folderId: null });
+    await database.insert(schema.payeeMapping).values({ id: "example-mapping", text: "Example shop", envelopeId: unused.id, userId: "a" });
+    const child = await data(client, "add_folder", { name: "Example child", parentFolderId: "folder-a" });
+    await refused(client, "add_folder", { name: "", parentFolderId: null }, "Enter a name.");
+    await refused(client, "edit_folder", { id: child.id, name: "", parentFolderId: null }, "Enter a name.");
+    await refused(client, "add_category", { name: "", folderId: null }, "Enter a name.");
+    await refused(client, "edit_category", { envelopeId: "food", name: "", folderId: null }, "Enter a name.");
+    await refused(client, "add_folder", { name: "Home", parentFolderId: null }, "A folder with that name is already in this folder.");
+    await refused(client, "edit_folder", { id: child.id, name: "Home", parentFolderId: null }, "A folder with that name is already in this folder.");
+    await refused(client, "add_category", { name: "Food", folderId: "folder-a" }, "A category with that name is already in this folder.");
+    await refused(client, "edit_category", { envelopeId: unused.id, name: "Food", folderId: "folder-a" }, "A category with that name is already in this folder.");
+    for (const parentFolderId of ["folder-a", child.id]) {
+      await refused(client, "edit_folder", { id: "folder-a", name: "Home", parentFolderId }, "A folder can't move into itself or a folder inside it.");
+    }
+    await refused(client, "delete_folder", { id: "folder-a" }, "This folder isn't empty. Move or delete what's in it first.");
+    await refused(client, "delete_category", { envelopeId: unused.id }, "This category is used by a mapping and can't be deleted.");
+    await refused(client, "edit_folder", { id: "folder-b", name: "Foreign", parentFolderId: null }, "Record not found.");
+    await refused(client, "delete_folder", { id: "folder-b" }, "Record not found.");
+    await refused(client, "add_category", { name: "Foreign", folderId: "folder-b" }, "Record not found.");
+  } finally {
+    await client.close();
+  }
+});

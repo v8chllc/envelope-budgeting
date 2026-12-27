@@ -5,6 +5,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { deleteFill, setFillsPerMonth } from "./fill-operations-db";
 import { removeCategoryTarget, setCategoryTarget, type TargetInput } from "./target-operations-db";
+import * as budget from "./budget-operations-db";
 import * as ledger from "./ledger-operations-db";
 import type { LedgerActor } from "./ledger-write";
 
@@ -16,6 +17,8 @@ const account = z.strictObject({
   tagId: id.nullable().optional(),
 });
 const tag = z.strictObject({ name: z.string() });
+const folder = z.strictObject({ name: z.string(), parentFolderId: id.nullable() });
+const category = z.strictObject({ name: z.string(), folderId: id.nullable() });
 const transaction = z.strictObject({
   accountId: id,
   otherAccountId: id.nullable().optional(),
@@ -51,6 +54,30 @@ async function toolResult(action: () => Promise<object | null>): Promise<CallToo
 
 export function registerWriteTools(server: McpServer, userId: string, keyId: string) {
   const actor: LedgerActor = { kind: "mcp", id: keyId };
+  server.registerTool("add_folder", {
+    description: "Create a folder, using null for the top level. Returns its ID.",
+    inputSchema: folder, annotations,
+  }, (input) => toolResult(() => budget.addFolder(userId, input, actor)));
+  server.registerTool("edit_folder", {
+    description: "Rename or move a folder with its contents. Supply its name and parent (null for the top level).",
+    inputSchema: folder.extend({ id }), annotations,
+  }, ({ id, ...input }) => toolResult(() => budget.editFolder(userId, id, input, actor)));
+  server.registerTool("delete_folder", {
+    description: "Delete an empty folder.",
+    inputSchema: identified, annotations,
+  }, ({ id }) => toolResult(() => budget.deleteFolder(userId, id, actor)));
+  server.registerTool("add_category", {
+    description: "Create a category, using null for the top level. Returns its ID.",
+    inputSchema: category, annotations,
+  }, (input) => toolResult(() => budget.addEnvelope(userId, input, actor)));
+  server.registerTool("edit_category", {
+    description: "Rename or move a category. Supply its name and folder (null for the top level).",
+    inputSchema: category.extend({ envelopeId: id }), annotations,
+  }, ({ envelopeId, ...input }) => toolResult(() => budget.editEnvelope(userId, envelopeId, input, actor)));
+  server.registerTool("delete_category", {
+    description: "Delete an unused category.",
+    inputSchema: z.strictObject({ envelopeId: id }), annotations,
+  }, ({ envelopeId }) => toolResult(() => budget.deleteEnvelope(userId, envelopeId, actor)));
   server.registerTool("delete_fill", {
     description: "Delete a saved fill and return its amounts to Available.",
     inputSchema: identified, annotations,
