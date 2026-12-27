@@ -821,3 +821,15 @@ it("rolls back all merge changes when the merge audit entry fails", async () => 
     }
   } finally { await client.close(); }
 });
+
+
+it("refuses MCP category deletion with a legacy foreign tag link without changing either owner's data", async () => {
+  const client = await connect(await requiredKey("a"));
+  try {
+    const { id } = await data(client, "add_category", { name: "Example inconsistent category", folderId: null });
+    await database.insert(schema.categoryTag).values({ envelopeId: id, tagId: "tag-b" });
+    await refused(client, "delete_category", { envelopeId: id }, "This category is linked to an inaccessible tag and can't be deleted.");
+  } finally {
+    await client.close();
+  }
+});

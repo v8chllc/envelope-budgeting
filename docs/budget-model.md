@@ -319,7 +319,7 @@ credential or its hash. Unexpected database errors return fixed messages.
 | `delete_folder` | `id`. Deletes an empty folder. Returns `{ok: true}`. Refused when the folder contains folders or categories. |
 | `add_category` | `name`, `folderId` (nullable). Creates a category and returns `{ok: true, id}`. |
 | `edit_category` | `envelopeId`, `name`, `folderId` (nullable). Renames and moves a category. Returns `{ok: true}`. |
-| `delete_category` | `envelopeId`. Deletes an unused category and its tag links and targets. Returns `{ok: true}`. Refused when a transaction, fill, mapping, note or current card row uses it. |
+| `delete_category` | `envelopeId`. Deletes an unused category and its tag links and targets. Returns `{ok: true}`. Refused when a transaction, fill, mapping, note or current card row uses it, or a linked tag is inaccessible. |
 | `merge_category` | `sourceEnvelopeId`, `targetEnvelopeId`. Moves the source's mappings, notes and current card rows to the target and deletes the source. Returns `{ok: true}`. Refused when the source has any transaction, fill or target, or when both IDs name the same category. Refused when the source has inaccessible dependent records or tag links. |
 
 All add and edit fields are required. Use a null parent or folder ID for the

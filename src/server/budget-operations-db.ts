@@ -143,7 +143,11 @@ export async function deleteEnvelope(userId: string, id: string, actor: LedgerAc
     if ((await tx.select({ id: runRow.id }).from(runRow).where(eq(runRow.envelopeId, id)).limit(1)).length) {
       return { error: "This category is used in a card's latest run and can't be deleted." };
     }
-    await removeCategoryTags(tx, id, actor, await categoryTagLinks(tx, id));
+    const links = await categoryTagLinks(tx, id);
+    if (actor.kind === "mcp" && links.some(link => link.owner !== userId)) {
+      return { error: "This category is linked to an inaccessible tag and can't be deleted." };
+    }
+    await removeCategoryTags(tx, id, actor, links);
     await deleteEnvelopeTargets(tx, userId, id, actor);
     const [before] = await tx.delete(envelope).where(and(eq(envelope.id, id), eq(envelope.userId, userId))).returning();
     if (!before) return null;
