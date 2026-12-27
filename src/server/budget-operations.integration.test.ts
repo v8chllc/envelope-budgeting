@@ -56,11 +56,11 @@ async function unchanged(action: () => Promise<unknown>, expected: unknown, budg
   expect(await snapshot(budgetOnly)).toEqual(before);
 }
 async function seed() {
-  expect(await addFolder({ name: "Home", parentFolderId: null })).toEqual({ ok: true });
+  expect(await addFolder({ name: "Home", parentFolderId: null })).toEqual({ ok: true, id: expect.any(String) });
   const [home] = (await getBudgetTree())!.folders;
-  expect(await addFolder({ name: "Food", parentFolderId: home.id })).toEqual({ ok: true });
+  expect(await addFolder({ name: "Food", parentFolderId: home.id })).toEqual({ ok: true, id: expect.any(String) });
   const food = (await getBudgetTree())!.folders.find((row) => row.name === "Food")!;
-  expect(await addEnvelope({ name: "Groceries", folderId: food.id })).toEqual({ ok: true });
+  expect(await addEnvelope({ name: "Groceries", folderId: food.id })).toEqual({ ok: true, id: expect.any(String) });
   const [groceries] = (await getBudgetTree())!.envelopes;
   expect(await addCard({ name: "Example", format: "amex" })).toEqual({ ok: true });
   const [card] = (await getCards())!;
@@ -70,8 +70,8 @@ async function seed() {
 describe.sequential("authenticated settings operations", () => {
   it("trims names on add and rename for each entity", async () => {
     await signIn();
-    expect(await addFolder({ name: " Home ", parentFolderId: null })).toEqual({ ok: true });
-    expect(await addEnvelope({ name: " Groceries ", folderId: null })).toEqual({ ok: true });
+    expect(await addFolder({ name: " Home ", parentFolderId: null })).toEqual({ ok: true, id: expect.any(String) });
+    expect(await addEnvelope({ name: " Groceries ", folderId: null })).toEqual({ ok: true, id: expect.any(String) });
     expect(await addCard({ name: " Example ", format: "amex" })).toEqual({ ok: true });
     const tree = (await getBudgetTree())!; const [card] = (await getCards())!;
     expect(tree.folders[0].name).toBe("Home"); expect(tree.envelopes[0].name).toBe("Groceries"); expect(card.name).toBe("Example");
@@ -94,8 +94,8 @@ describe.sequential("authenticated settings operations", () => {
   it.each([null, "nested"])("rejects duplicate add, rename and move names at %s without changing tables", async (place) => {
     await signIn(); const { home, food, groceries, card } = await seed();
     const parent = place ? home.id : null;
-    expect(await addFolder({ name: "Other", parentFolderId: parent })).toEqual({ ok: true });
-    expect(await addEnvelope({ name: "Other", folderId: parent })).toEqual({ ok: true });
+    expect(await addFolder({ name: "Other", parentFolderId: parent })).toEqual({ ok: true, id: expect.any(String) });
+    expect(await addEnvelope({ name: "Other", folderId: parent })).toEqual({ ok: true, id: expect.any(String) });
     const folderError = { error: "A folder with that name is already in this folder." };
     const envelopeError = { error: "A category with that name is already in this folder." };
     await unchanged(() => addFolder({ name: "oTHER", parentFolderId: parent }), folderError);
@@ -111,9 +111,9 @@ describe.sequential("authenticated settings operations", () => {
 
   it.each([["Ꟑ", "ꟑ"], ["𐕰", "𐖗"]])("rejects the newer Unicode case pair %s/%s through the exported operations", async (upper, lower) => {
     await signIn();
-    expect(await addFolder({ name: upper, parentFolderId: null })).toEqual({ ok: true });
+    expect(await addFolder({ name: upper, parentFolderId: null })).toEqual({ ok: true, id: expect.any(String) });
     await unchanged(() => addFolder({ name: lower, parentFolderId: null }), { error: "A folder with that name is already in this folder." });
-    expect(await addEnvelope({ name: upper, folderId: null })).toEqual({ ok: true });
+    expect(await addEnvelope({ name: upper, folderId: null })).toEqual({ ok: true, id: expect.any(String) });
     await unchanged(() => addEnvelope({ name: lower, folderId: null }), { error: "A category with that name is already in this folder." });
     expect(await addCard({ name: upper, format: "amex" })).toEqual({ ok: true });
     await unchanged(() => addCard({ name: lower, format: "chase" }), { error: "A card with that name already exists." });
@@ -129,10 +129,10 @@ describe.sequential("authenticated settings operations", () => {
 
   it("refuses moving a folder into a different occupied non-root parent without changing any table", async () => {
     await signIn(); const { home, food } = await seed();
-    expect(await addFolder({ name: "Business", parentFolderId: null })).toEqual({ ok: true });
+    expect(await addFolder({ name: "Business", parentFolderId: null })).toEqual({ ok: true, id: expect.any(String) });
     const business = (await getBudgetTree())!.folders.find((row) => row.name === "Business")!;
     expect(business.id).not.toBe(home.id);
-    expect(await addFolder({ name: "Food", parentFolderId: business.id })).toEqual({ ok: true });
+    expect(await addFolder({ name: "Food", parentFolderId: business.id })).toEqual({ ok: true, id: expect.any(String) });
     await unchanged(() => editFolder(food.id, { name: "Food", parentFolderId: business.id }), { error: "A folder with that name is already in this folder." });
   });
 
@@ -244,5 +244,42 @@ it("writes Settings records for the authenticated user", async () => {
   const owner = (await pool.query('select id from "user" where email = $1', ["owner@example.invalid"])).rows;
   for (const table of ["folder", "envelope", "card", "budget_account", "tag"]) {
     expect((await pool.query(`select distinct user_id as id from ${table}`)).rows).toEqual(owner);
+  }
+});
+
+it("audits Settings folder and category adds, edits and deletes with persisted values", async () => {
+  await signIn();
+  const { home, food, groceries } = await seed();
+  await editFolder(food.id, { name: "Pantry", parentFolderId: null });
+  await editEnvelope(groceries.id, { name: "Market", folderId: home.id });
+  await deleteEnvelope(groceries.id);
+  await deleteFolder(food.id);
+  const logs = await database.select().from(schema.changeLog);
+  const userId = (await database.select().from(schema.user))[0].id;
+  for (const [entity, id, beforeName, afterName] of [
+    ["folder", food.id, "Food", "Pantry"],
+    ["envelope", groceries.id, "Groceries", "Market"],
+  ]) {
+    expect(logs.filter(log => log.entityId === id)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ entity, actorKind: "user", actorId: userId, before: null, after: expect.objectContaining({ id, name: beforeName }) }),
+      expect.objectContaining({ entity, actorKind: "user", actorId: userId, before: expect.objectContaining({ id, name: beforeName }), after: expect.objectContaining({ id, name: afterName }) }),
+      expect.objectContaining({ entity, actorKind: "user", actorId: userId, before: expect.objectContaining({ id, name: afterName }), after: null }),
+    ]));
+    expect(logs.filter(log => log.entityId === id)).toHaveLength(3);
+  }
+});
+
+it("rolls back a folder addition and category edit when the audit insert fails", async () => {
+  await signIn();
+  const { groceries } = await seed();
+  const before = await snapshot();
+  await pool.query(`create function fail_budget_log() returns trigger language plpgsql as $$begin raise exception 'test failure'; end;$$;
+    create trigger fail_budget_log before insert on change_log for each row execute function fail_budget_log()`);
+  try {
+    await expect(addFolder({ name: "Failed", parentFolderId: null })).rejects.toThrow("Unable to update settings.");
+    await expect(editEnvelope(groceries.id, { name: "Failed", folderId: null })).rejects.toThrow("Unable to update settings.");
+    expect(await snapshot()).toEqual(before);
+  } finally {
+    await pool.query("drop trigger fail_budget_log on change_log; drop function fail_budget_log()");
   }
 });

@@ -74,7 +74,7 @@ it("deletes and audits targets when deleting their category", async () => {
   expect(await deleteEnvelope("a", "category", actor)).toEqual({ ok: true });
   expect(await revisions()).toEqual([]);
   expect(await database.select().from(schema.envelope)).toEqual([]);
-  expect((await logs()).filter((row) => row.after === null)).toHaveLength(2);
+  expect((await logs()).filter((row) => row.entity === "envelope_target" && row.after === null)).toHaveLength(2);
 });
 
 it("rolls back target changes and category deletion if audit insertion fails", async () => {

@@ -203,11 +203,11 @@ export const changeLog = pgTable("change_log", {
   actorId: text("actor_id").notNull(),
   at: timestamp("at", { withTimezone: true }).defaultNow().notNull(),
   batchId: text("batch_id").references(() => importBatch.id, { onDelete: "restrict" }),
-  entity: text("entity", { enum: ["account", "tag", "category_tag", "card_defaults", "transaction", "batch", "envelope_target", "fill", "budget_setting"] }).notNull(),
+  entity: text("entity", { enum: ["account", "tag", "category_tag", "card_defaults", "transaction", "batch", "envelope_target", "fill", "budget_setting", "folder", "envelope", "envelope_merge"] }).notNull(),
   entityId: text("entity_id").notNull(),
   before: jsonb("before"),
   after: jsonb("after"),
 }, (table) => [
   check("change_log_actor_kind_valid", sql`${table.actorKind} in ('user', 'mcp', 'import', 'system')`),
-  check("change_log_entity_valid", sql`${table.entity} in ('account', 'tag', 'category_tag', 'card_defaults', 'transaction', 'batch', 'envelope_target', 'fill', 'budget_setting')`),
+  check("change_log_entity_valid", sql`${table.entity} in ('account', 'tag', 'category_tag', 'card_defaults', 'transaction', 'batch', 'envelope_target', 'fill', 'budget_setting', 'folder', 'envelope', 'envelope_merge')`),
 ]);
