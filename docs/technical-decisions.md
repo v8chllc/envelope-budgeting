@@ -51,7 +51,10 @@ account chooser and the identity-only `openid`, `email`, and `profile`
 scopes, without including previously granted scopes. Google sign-up is
 disabled. First sign-in links the provider identity to the existing
 magic-link user by verified email. Both first and returning Google sign-ins
-validate the current provider email against that user and the allowlist.
+validate the current provider email against that user and the shared access
+policy. Invited people also use an email link for their first sign-in. Google
+sessions carry the current grant generation and are subject to the same
+locked access recheck as magic-link sessions.
 Google access, refresh and ID tokens and their expiry timestamps are cleared
 by account-write hooks, and provider token cookies are disabled. Explicit
 account linking, unlinking and provider token-management routes are disabled.
