@@ -107,6 +107,14 @@ test("invites through the real mailbox, shows every status at desktop and phone 
     await page.goto("/settings/categories");
     await keyboardPress(page.getByRole("navigation", { name: "Settings" }).getByRole("link", { name: "Users" }));
     await expect(page).toHaveURL(/\/settings\/users$/);
+    stage = "check desktop Settings frame";
+    await page.setViewportSize({ width: 1280, height: 832 });
+    const frame = await page.locator("main").evaluate((main) => {
+      const { left, right, width } = main.getBoundingClientRect();
+      return { width, marginDifference: Math.abs(left - (innerWidth - right)) };
+    });
+    expect(frame.width).toBeLessThanOrEqual(1152);
+    expect(frame.marginDifference).toBeLessThanOrEqual(1);
     stage = "invite three people";
     const initial = await invite(page, active);
     const other = await invite(page, off);

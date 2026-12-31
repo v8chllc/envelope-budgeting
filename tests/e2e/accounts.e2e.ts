@@ -75,6 +75,12 @@ test("opens Transactions from Accounts with an editable filter and includes both
 test("manages accounts in Settings and keeps the form after a refused save or delete", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 832 });
   await page.goto("/settings/accounts");
+  const frame = await page.locator("main").evaluate((main) => {
+    const { left, right, width } = main.getBoundingClientRect();
+    return { width, marginDifference: Math.abs(left - (innerWidth - right)) };
+  });
+  expect(frame.width).toBeLessThanOrEqual(1152);
+  expect(frame.marginDifference).toBeLessThanOrEqual(1);
   const table = page.getByRole("table", { name: "Saved accounts" });
   await page.getByRole("button", { name: "Add account" }).click();
   const add = page.getByRole("form", { name: "Add account" });

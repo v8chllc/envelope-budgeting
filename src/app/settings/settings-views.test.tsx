@@ -43,6 +43,24 @@ describe("Settings rendering", () => {
     }
   });
 
+  it.each([false, true])("uses identical frame markup for each available tab; owner=%s", (owner) => {
+    const tabs = ["categories", "accounts", "cards", "mappings", "notes", "budget", "claude", "users"] as const;
+    const availableTabs = tabs.filter((tab) => tab !== "users" || owner);
+    const normalized = availableTabs.map((tab) => {
+      const html = renderToStaticMarkup(<SettingsFrame tab={tab} owner={owner}>Content</SettingsFrame>);
+      const active = [...html.matchAll(/<a[^>]*aria-current="page"[^>]*>/g)].map((match) => match[0]);
+      expect(active).toHaveLength(1);
+      expect(active[0]).toContain(`href="/settings/${tab}"`);
+      expect(active[0]).toContain("border-indigo-600 text-indigo-700");
+      expect(html.includes('href="/settings/users"')).toBe(owner);
+      return html.replace(active[0], active[0]
+        .replace(' aria-current="page"', "")
+        .replace("border-indigo-600 text-indigo-700", "border-transparent text-slate-500 hover:text-slate-800"));
+    });
+    expect(normalized[0]).toContain('<main class="mx-auto max-w-6xl px-6 py-10">');
+    for (const html of normalized) expect(html).toBe(normalized[0]);
+  });
+
   it("renders the full category tree in order without arrows, with depth indentation and folder options", () => {
     const html = renderToStaticMarkup(<CategoriesView folders={folders} envelopes={envelopes} />);
     const rows = [...html.matchAll(/<tr[^>]*data-depth="(\d+)"[^>]*>(.*?)<\/tr>/g)];
