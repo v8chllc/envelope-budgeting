@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isAllowedEmail, parseServerConfig } from "./config";
+import { googleSignInAvailable, isAllowedEmail, parseServerConfig } from "./config";
 
 const local = {
   NODE_ENV: "test", DATABASE_URL: "postgresql://local:local@127.0.0.1:54330/envelope_budgeting_test",
@@ -32,6 +32,11 @@ describe("fail-closed server configuration", () => {
     for (const change of [{ BETTER_AUTH_URL: "http://app.example.invalid" }, { MAIL_DELIVERY: "mailpit" }, { RESEND_API_KEY: undefined }, { RESEND_API_KEY: "" }, { RESEND_API_KEY: "   " }]) {
       expect(() => parseServerConfig({ ...production, ...change })).toThrow(/^Invalid server configuration$/);
     }
+  });
+  it.each([undefined, "", "   "])("leaves Google unavailable with either credential %j", (missing) => {
+    expect(googleSignInAvailable(parseServerConfig({ ...local, GOOGLE_CLIENT_ID: missing, GOOGLE_CLIENT_SECRET: "synthetic" }))).toBe(false);
+    expect(googleSignInAvailable(parseServerConfig({ ...local, GOOGLE_CLIENT_ID: "synthetic", GOOGLE_CLIENT_SECRET: missing }))).toBe(false);
+    expect(googleSignInAvailable(parseServerConfig({ ...local, GOOGLE_CLIENT_ID: "synthetic", GOOGLE_CLIENT_SECRET: "synthetic" }))).toBe(true);
   });
   it("enforces local loopback HTTP and Mailpit host and port", () => {
     for (const host of ["localhost", "127.0.0.1", "::1"]) expect(parseServerConfig({ ...local, MAILPIT_SMTP_HOST: host }).MAIL_DELIVERY).toBe("mailpit");

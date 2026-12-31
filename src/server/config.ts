@@ -29,6 +29,8 @@ const rawSchema = z.object({
   MAILPIT_SMTP_HOST: z.string().optional(),
   MAILPIT_SMTP_PORT: z.coerce.number().int().min(1).max(65535).optional(),
   RESEND_API_KEY: z.string().optional(),
+  GOOGLE_CLIENT_ID: z.string().trim().optional(),
+  GOOGLE_CLIENT_SECRET: z.string().trim().optional(),
 }).superRefine((config, context) => {
   const appUrl = new URL(config.BETTER_AUTH_URL);
   if (config.NODE_ENV === "production") {
@@ -66,4 +68,9 @@ export function parseServerConfig(environment: Record<string, string | undefined
 export function isAllowedEmail(config: ServerConfig, address: string): boolean {
   const normalized = address.trim().toLowerCase();
   return email.safeParse(normalized).success && config.AUTH_EMAIL_ALLOWLIST.has(normalized);
+}
+
+/** Google is optional and registered only with both credentials. */
+export function googleSignInAvailable(config: ServerConfig): boolean {
+  return Boolean(config.GOOGLE_CLIENT_ID && config.GOOGLE_CLIENT_SECRET);
 }
