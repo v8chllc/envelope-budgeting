@@ -48,11 +48,12 @@ integration tests exercise it against PostgreSQL with captured delivery.
 Google sign-in is optional and available only with both Google client
 credentials. Better Auth uses the authorization-code flow to request the
 account chooser and the identity-only `openid`, `email`, and `profile`
-scopes, without including previously granted scopes. Google sign-up is
-disabled. First sign-in links the provider identity to the existing
-magic-link user by verified email. Both first and returning Google sign-ins
-validate the current provider email against that user and the shared access
-policy. Invited people also use an email link for their first sign-in. Google
+scopes, without including previously granted scopes. Invited people can sign in the first time
+with Google or an email link. Google creates a user only for a verified
+email with an active non-owner invitation, and links to an existing user
+only by the same verified email. Owners create their accounts by email link.
+Returning Google sign-ins validate the provider email against the existing
+user and the shared access policy. Google
 sessions carry the current grant generation and are subject to the same
 locked access recheck as magic-link sessions.
 Google access, refresh and ID tokens and their expiry timestamps are cleared

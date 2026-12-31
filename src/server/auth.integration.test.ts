@@ -9,7 +9,7 @@ import { localTestDatabaseUrl } from "../../tests/support/local-test-db";
 import * as schema from "../db/schema";
 import { createAuthOptions } from "./auth-options";
 import { parseServerConfig } from "./config";
-import { canUseSession, getEmailAccess } from "./user-access";
+import { canUseSession, getEmailAccess, lockEmailAccess } from "./user-access";
 
 const databaseUrl = localTestDatabaseUrl(process.env.TEST_DATABASE_URL);
 const pool = new Pool({ connectionString: databaseUrl });
@@ -410,26 +410,44 @@ describe.sequential("Google authorization-code sign-in", () => {
     }));
     await assertRefused();
   });
-  it("requires an invited person to use an email link first and binds Google sessions to current access", async () => {
+  it.each(["Google", "email link"])("admits an invited person first through %s and binds Google sessions to current access", async (method) => {
     const email = "invitee@example.invalid";
     const generation = randomUUID();
     const claims = { ...ownerClaims, sub: "synthetic-invitee", email };
     await database.insert(schema.userAccess).values({ email, generation });
     const links: string[] = [];
     const auth = betterAuth(createAuthOptions(googleConfig, database, async (_email, url) => { links.push(url); }));
-    const firstGoogle = await googleCallback(auth, claims);
-    expect(firstGoogle.headers.get("location")).toContain("/sign-in?error=");
-    expect(await database.select().from(schema.user)).toHaveLength(0);
-
-    expect((await auth.handler(request(email, "192.0.2.102"))).status).toBe(200);
-    const firstLink = await auth.handler(new Request(links[0]));
-    expect(cookieHeader(firstLink)).toContain("session_token");
-    await auth.handler(new Request(googleOrigin + "/api/auth/sign-out", {
-      method: "POST", headers: { cookie: cookieHeader(firstLink), origin: googleOrigin },
-    }));
+    let first: Response;
+    if (method === "Google") {
+      first = await googleCallback(auth, claims);
+    } else {
+      expect((await auth.handler(request(email, "192.0.2.102"))).status).toBe(200);
+      first = await auth.handler(new Request(links[0]));
+    }
+    expect(new URL(first.headers.get("location")!, googleOrigin).href).toBe(googleOrigin + "/");
+    expect(cookieHeader(first)).toContain("session_token");
+    const users = await database.select().from(schema.user);
+    expect(users).toHaveLength(1);
+    expect(users[0].email).toBe(email);
+    expect(await database.select().from(schema.session)).toEqual([expect.objectContaining({ userId: users[0].id, accessGeneration: generation })]);
+    if (method === "Google") {
+      expect(await database.select().from(schema.account).where(eq(schema.account.providerId, "google"))).toEqual([
+        expect.objectContaining({ userId: users[0].id, accountId: claims.sub, accessToken: null,
+          refreshToken: null, idToken: null, accessTokenExpiresAt: null, refreshTokenExpiresAt: null }),
+      ]);
+    }
+    expect((await auth.handler(new Request(googleOrigin + "/api/auth/sign-out", {
+      method: "POST", headers: { cookie: cookieHeader(first), origin: googleOrigin },
+    }))).status).toBe(200);
     const signedIn = await googleCallback(auth, claims);
     expect(cookieHeader(signedIn)).toContain("session_token");
     const [session] = await database.select().from(schema.session);
+    expect(session.userId).toBe(users[0].id);
+    expect(await database.select().from(schema.user)).toHaveLength(1);
+    expect(await database.select().from(schema.account).where(eq(schema.account.providerId, "google"))).toEqual([
+      expect.objectContaining({ userId: users[0].id, accountId: claims.sub, accessToken: null,
+        refreshToken: null, idToken: null, accessTokenExpiresAt: null, refreshTokenExpiresAt: null }),
+    ]);
     expect(session.accessGeneration).toBe(generation);
     expect(await canUseSession(googleConfig, database, email, session.accessGeneration)).toBe(true);
     const [account] = await database.select().from(schema.user);
@@ -439,14 +457,60 @@ describe.sequential("Google authorization-code sign-in", () => {
     expect(await canUseSession(googleConfig, database, email, session.accessGeneration)).toBe(false);
     await database.delete(schema.rateLimit);
     const refused = await googleCallback(auth, claims);
+    expect(refused.headers.get("location")).toContain("/sign-in?error=");
     expect(cookieHeader(refused)).not.toContain("session_token");
+    const deliveredBefore = links.length;
+    expect((await auth.handler(request(email, "192.0.2.104"))).status).toBe(200);
+    expect(links).toHaveLength(deliveredBefore);
     const newGeneration = randomUUID();
     await database.update(schema.userAccess).set({ enabled: true, generation: newGeneration }).where(eq(schema.userAccess.email, email));
     await database.delete(schema.rateLimit);
     const restored = await googleCallback(auth, claims);
     expect(cookieHeader(restored)).toContain("session_token");
     expect(await canUseSession(googleConfig, database, email, session.accessGeneration)).toBe(false);
-    expect(await database.select().from(schema.session)).toEqual(expect.arrayContaining([expect.objectContaining({ accessGeneration: newGeneration })]));
+    expect(await database.select().from(schema.session)).toEqual(expect.arrayContaining([expect.objectContaining({ userId: users[0].id, accessGeneration: newGeneration })]));
+    expect(await database.select().from(schema.user)).toHaveLength(1);
+    await auth.handler(request(email, "192.0.2.103"));
+    const emailSignIn = await auth.handler(new Request(links.at(-1)!));
+    expect(cookieHeader(emailSignIn)).toContain("session_token");
+    expect(await database.select().from(schema.user)).toHaveLength(1);
+  });
+  it.each(["never invited", "cancelled", "unverified"])("refuses Google first sign-in when %s", async (reason) => {
+    const email = "invitee@example.invalid";
+    if (reason !== "never invited") {
+      await database.insert(schema.userAccess).values({ email, generation: randomUUID() });
+    }
+    if (reason === "cancelled") {
+      await database.delete(schema.userAccess).where(eq(schema.userAccess.email, email));
+    }
+    const auth = betterAuth(createAuthOptions(googleConfig, database, async () => {}));
+    const response = await googleCallback(auth, { ...ownerClaims, email, email_verified: reason !== "unverified" });
+    expect(response.headers.get("location")).toContain("/sign-in?error=");
+    expect(cookieHeader(response)).not.toContain("session_token");
+    expect(await database.select().from(schema.user)).toHaveLength(0);
+    expect(await database.select().from(schema.session)).toHaveLength(0);
+  });
+  it("refuses Google user creation when cancellation wins the locked recheck", async () => {
+    const email = "invitee@example.invalid";
+    await database.insert(schema.userAccess).values({ email, generation: randomUUID() });
+    const options = createAuthOptions(googleConfig, database, async () => {});
+    const before = options.databaseHooks.user.create.before;
+    let cancelled = false;
+    options.databaseHooks.user.create.before = async (user, context) => {
+      const result = await before(user, context);
+      await database.transaction(async (tx) => {
+        await lockEmailAccess(tx, email);
+        await tx.delete(schema.userAccess).where(eq(schema.userAccess.email, email));
+      });
+      cancelled = true;
+      return result;
+    };
+    const response = await googleCallback(betterAuth(options), { ...ownerClaims, email });
+    expect(cancelled).toBe(true);
+    expect(response.headers.get("location")).toContain("/sign-in?error=");
+    expect(cookieHeader(response)).not.toContain("session_token");
+    expect(await database.select().from(schema.user)).toHaveLength(0);
+    expect(await database.select().from(schema.session)).toHaveLength(0);
   });
   it("refuses a verified email when no owner exists and does not create a user", async () => {
     const auth = betterAuth(createAuthOptions(googleConfig, database, async () => {}));

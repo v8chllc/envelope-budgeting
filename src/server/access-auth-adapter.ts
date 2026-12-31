@@ -10,7 +10,8 @@ import { getEmailAccess, lockEmailAccess, normalizeEmail } from "./user-access";
 type AuthDatabase = NodePgDatabase<typeof schema>;
 
 function forbidden(): never {
-  throw new APIError("FORBIDDEN", { message: "Unable to complete sign-in" });
+  // The OAuth callback redirects coded API errors to the generic sign-in page.
+  throw new APIError("FORBIDDEN", { code: "sign_in_refused", message: "Unable to complete sign-in" });
 }
 
 /** Recheck the generation selected by the hook while holding the management lock

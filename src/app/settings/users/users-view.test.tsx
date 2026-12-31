@@ -31,6 +31,7 @@ it("reports duplicates and retained delivery failures and lets the owner send ag
     await act(async () => root.render(<UsersView initialUsers={[owner]} />));
     expect(container.textContent).toContain("Not recorded");
     await click("Invite someone");
+    expect(container.textContent).toContain("They can sign in the first time with Google or an email link using that address.");
     await submit("OWNER@example.invalid");
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("already listed");
     expect(container.querySelector("form")).not.toBeNull();

@@ -63,7 +63,11 @@ export function createAuthOptions(
   const validateUserInfo: NonNullable<NonNullable<BetterAuthOptions["user"]>["validateUserInfo"]> = async ({ user, source }) => {
     if (source.method !== "oauth" || source.oauth?.providerId !== "google") return;
     const denied = { error: "sign_in_refused" };
-    if (!user.id || !user.email || user.emailVerified !== true || !await access(user.email)) return denied;
+    if (!user.email || user.emailVerified !== true) return denied;
+    const grant = await access(user.email);
+    if (!grant) return denied;
+    if (source.action === "create-user") return grant.owner ? denied : undefined;
+    if (!user.id) return denied;
     const [existing] = await database.select({ email: schema.user.email }).from(schema.user).where(eq(schema.user.id, user.id));
     if (!existing || existing.email !== user.email) return denied;
   };
@@ -85,7 +89,6 @@ export function createAuthOptions(
       google: {
         clientId: config.GOOGLE_CLIENT_ID!,
         clientSecret: config.GOOGLE_CLIENT_SECRET!,
-        disableSignUp: true,
         prompt: "select_account" as const,
         includeGrantedScopes: false,
       },
@@ -140,15 +143,19 @@ export function createAuthOptions(
             }
             const grant = context?.path === "/callback/:id" && context.params?.id === "google"
               ? await access(user.email) : await requireSignInAccess(user.email, context?.query?.token);
-            if (!grant) throw new APIError("FORBIDDEN", { message: "Unable to complete sign-in" });
+            if (!grant) throw new APIError("FORBIDDEN", { code: "sign_in_refused", message: "Unable to complete sign-in" });
             return { data: { ...session, accessGeneration: grant.generation } };
           },
         },
       },
       user: {
         create: {
-          before: async (user: { email: string }, context: { query?: Record<string, unknown> } | null) => {
-            const grant = await requireSignInAccess(user.email, context?.query?.token);
+          before: async (user: { email: string; emailVerified?: boolean }, context: { query?: Record<string, unknown>; path?: string; params?: Record<string, unknown> } | null) => {
+            const google = context?.path === "/callback/:id" && context.params?.id === "google";
+            const grant = google ? await access(user.email) : await requireSignInAccess(user.email, context?.query?.token);
+            if (!grant || (google && (grant.owner || user.emailVerified !== true))) {
+              throw new APIError("FORBIDDEN", { code: "sign_in_refused", message: "Unable to complete sign-in" });
+            }
             return { data: { ...user, accessGeneration: grant.generation } };
           },
         },

@@ -147,7 +147,7 @@ export function UsersView({ initialUsers }: { initialUsers: ManagedUser[] }) {
       <label className="block font-medium" htmlFor={emailId}>Email address
         <input autoFocus id={emailId} name="email" type="email" autoComplete="email" required className={fieldStyle} disabled={busy} />
       </label>
-      <p className="text-gray-500">We’ll email them a link to the sign-in page. The first time, they sign in with an email link sent to that address.</p>
+      <p className="text-gray-500">We’ll email them a link to the sign-in page. They can sign in the first time with Google or an email link using that address.</p>
       <div className="flex flex-wrap gap-2">
         <button type="submit" className={primaryButton} disabled={busy}>Send invitation</button>
         <button type="button" className={secondaryButton} disabled={busy} onClick={endInvite}>Cancel</button>

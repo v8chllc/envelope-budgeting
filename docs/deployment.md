@@ -40,7 +40,8 @@ be enabled. Before merging the Google sign-in release:
    secret private. The canonical `BETTER_AUTH_URL` must be
    `https://budget.v8ch.com`.
 4. Ensure the allowed address matches the primary Google account email and
-   has already signed in with a magic link. Google cannot create a new user.
+   has already signed in with a magic link if it is an owner address. Invited
+   people can create their user with Google or an email link.
 
 No database migration is required for Google sign-in. After the sponsor merges
 and the deployment is ready, open the production sign-in page signed out,
