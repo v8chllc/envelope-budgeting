@@ -91,7 +91,7 @@ describe.sequential("exported page and sign-out server paths", () => {
     await expect(HomePage()).rejects.toThrow(/^REDIRECT \/sign-in$/);
     const html = renderToStaticMarkup(await SignInPage({ searchParams: Promise.resolve({}) }));
     expect(html).toContain("Envelope Budgeting");
-    expect(html).toContain("Single-user app. Only the allowed address can sign in.");
+    expect(html).toContain("Envelope Budgeting is by invitation. Only addresses with access receive a link.");
     expect(html).toContain("Sign in");
     expect(html).not.toContain("Continue with Google");
   });
@@ -773,7 +773,7 @@ it("reads the signed-in owner's account details and balances from the ledger and
   const html = renderToStaticMarkup(await AccountsPage());
   expect(html).toContain("$10.00 below minimum");
   expect(html).not.toContain("Other bank");
-  state.config = parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "" });
+  state.config = parseServerConfig({ ...environment, OWNER_EMAILS: "" });
   expect(await getAccountsView()).toBeNull();
   await expect(AccountsPage()).rejects.toThrow(/^REDIRECT \/sign-in$/);
 });
@@ -796,7 +796,7 @@ it("gates account settings and its mutations to the current allowlisted owner", 
   expect(renderToStaticMarkup(await AccountsSettingsPage())).not.toContain("Other Bank");
   const [account] = (await getAccounts())!;
   const before = (await pool.query("select * from budget_account order by id")).rows;
-  state.config = parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "" });
+  state.config = parseServerConfig({ ...environment, OWNER_EMAILS: "" });
   expect(await getAccounts()).toBeNull();
   expect(await getTags()).toBeNull();
   expect(await addAccount({ ...input, name: "Another" })).toBeNull();

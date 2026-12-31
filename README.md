@@ -370,6 +370,28 @@ and alerts. Visual acceptance is a sponsor judgement before merge. Settings
 requires the budgeting migration; the production procedure is in
 [deployment.md](docs/deployment.md).
 
+## Invite people and manage access
+
+Sign in as a configured owner, then open **Settings › Users**. Every person
+has a separate budget. Owners can invite an address, send the invitation again
+or cancel it before the person signs in. The invitation links to the sign-in
+page; the recipient requests their own email link and completes the existing
+MCP key onboarding. A new person starts with an empty budget.
+
+An active person's access can be turned off after confirmation. This ends
+their sessions, invalidates sign-in links and refuses their MCP key, while
+retaining their budget and key. Turning access on allows a fresh sign-in and
+restores their existing MCP key. The owner sees status and sign-in dates,
+including an explicit “Not recorded” when no sign-in has been recorded.
+If invitation delivery fails, the invitation stays in the list and can be
+sent again. Configured owners have no management actions.
+
+For local inspection, invite three synthetic addresses from **Settings › Users**,
+sign in as two recipients through your local Mailpit in separate browser
+contexts, and create their MCP keys. Return to the owner and turn off access
+for one. The list now shows Owner, Invited, Active and Off. The same actions
+are available at desktop and phone widths.
+
 ## Inspect Cards and Upload with synthetic exports
 
 Use the local setup and synthetic owner address above. Migrate the local

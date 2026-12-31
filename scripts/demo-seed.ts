@@ -21,7 +21,7 @@ export async function seedDemo({ withoutKey = false }: { withoutKey?: boolean } 
   demoDatabaseUrl(config.DATABASE_URL);
   const [email] = config.OWNER_EMAILS;
   if (config.OWNER_EMAILS.size !== 1 || !email?.endsWith(".invalid")) {
-    throw new Error("Demo seed requires one synthetic allowlisted address.");
+    throw new Error("Demo seed requires one synthetic owner address.");
   }
   const userId = await writeLedger(async (tx) => {
     await tx.insert(user).values({ id: randomUUID(), name: "Demo owner", email }).onConflictDoNothing({ target: user.email });

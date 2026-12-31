@@ -315,7 +315,7 @@ development and test databases.
 
 The stateless `/api/mcp` endpoint authenticates the current Bearer key. It
 takes the owner and audit actor from that authentication, never from tool
-arguments. Revoked keys and keys whose owners are no longer have access
+arguments. Revoked keys and keys whose owners no longer have access
 are refused. Read tools, including categories and balances, return only the
 key owner's data. Writes use the same validated budget and ledger operations as
 the application, restricted to the key owner's records. Foreign category or
@@ -465,7 +465,7 @@ to its saved value.
 Continue to categorize is enabled only when the difference is zero and links to
 `/cards/<card id>/categorize`. A card without a run opens Upload, and an unknown
 card returns 404. All reads and writes check the
-server session and allowlist; writes resolve the current run from the card id
+server session and access; writes resolve the current run from the card id
 and share the Upload and Settings transaction lock.
 
 ## Categorize and Split

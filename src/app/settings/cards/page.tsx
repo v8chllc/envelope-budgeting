@@ -5,8 +5,8 @@ import { SettingsFrame } from "../settings-frame";
 import { Cards } from "./cards-view";
 
 export default async function CardsPage() {
-  await getPageAccess();
+  const { owner } = await getPageAccess();
   const cards = await getCards();
   if (!cards) redirect("/sign-in");
-  return <SettingsFrame tab="cards"><Cards cards={cards} /></SettingsFrame>;
+  return <SettingsFrame owner={owner} tab="cards"><Cards cards={cards} /></SettingsFrame>;
 }
