@@ -72,6 +72,30 @@ it("shows the empty state and Cards link for an empty ledger", async () => {
   expect(container.querySelector('a[href="/cards"]')?.textContent).toBe("Go to Cards");
 });
 
+it("starts with a selected account, includes both sides of transfers, and can clear or change selection", async () => {
+  await act(async () => root.render(<TransactionsView {...props} initialAccount="savings" />));
+  const select = container.querySelector("select")!;
+  expect(select.value).toBe("savings");
+  expect(container.querySelector("tbody")?.textContent).toContain("Example Move");
+  expect(container.querySelector("tbody")?.textContent).not.toContain("Example Market");
+  await change(select, "checking");
+  expect(container.querySelector("tbody")?.textContent).toContain("Example Move");
+  expect(container.querySelector("tbody")?.textContent).toContain("Example Market");
+  await change(select, "");
+  expect(container.querySelectorAll("tbody tr")).toHaveLength(2);
+});
+
+it("keeps the account filter available when a preselected account has an empty ledger", async () => {
+  await act(async () => root.render(<TransactionsView {...props} transactions={[]} initialAccount="savings" />));
+  const select = container.querySelector("select")!;
+  expect(select.value).toBe("savings");
+  expect(container.textContent).toContain("No transactions yet");
+  await change(select, "");
+  expect(select.value).toBe("");
+  await change(select, "checking");
+  expect(select.value).toBe("checking");
+});
+
 const button = (label: string, area: ParentNode = container) => [...area.querySelectorAll("button")].find((item) => item.textContent === label)!;
 async function click(item: HTMLElement) { await act(async () => item.click()); }
 

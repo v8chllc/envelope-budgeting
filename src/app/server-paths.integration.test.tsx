@@ -599,6 +599,35 @@ describe.sequential("Transactions server page", () => {
     expect(html).toContain("−$12.50");
     expect(html).toMatch(/href="\/transactions"[^>]*>Transactions<\/a>/);
   });
+
+  it("accepts only a single owned account query and preserves default unfiltered navigation", async () => {
+    await signIn();
+    await addAccount({ name: "Checking", kind: "checking" });
+    await addAccount({ name: "Savings", kind: "savings" });
+    const [checking, savings] = (await getAccounts())!;
+    const selectedEmpty = renderToStaticMarkup(await TransactionsPage({ searchParams: Promise.resolve({ account: savings.id }) }));
+    expect(selectedEmpty).toContain("No transactions yet");
+    expect(selectedEmpty).toContain(`<option value="${savings.id}" selected="">Savings</option>`);
+    await pool.query(`insert into "user" (id, name, email) values ('other-owner','Example','other@example.invalid');
+      insert into budget_account (id, user_id, name, kind) values ('other-bank','other-owner','Other Bank','checking');`);
+    for (const [account, payee] of [[checking, "Checking entry"], [savings, "Savings entry"]] as const) {
+      expect(await addTransaction({
+        accountId: account.id, kind: "expense", date: "2026-12-18", payee, amountCents: -100, source: "manual",
+        lines: [{ envelopeId: null, amountCents: -100 }],
+      })).toMatchObject({ ok: true });
+    }
+    const selected = renderToStaticMarkup(await TransactionsPage({ searchParams: Promise.resolve({ account: savings.id }) }));
+    expect(selected).toContain(`<option value="${savings.id}" selected="">Savings</option>`);
+    expect(selected).toContain("Savings entry");
+    expect(selected).not.toContain("Checking entry");
+    for (const account of [undefined, "other-bank", "missing", [checking.id, savings.id]]) {
+      const html = renderToStaticMarkup(await TransactionsPage({ searchParams: Promise.resolve({ account }) }));
+      expect(html).toContain('<option value="" selected="">All accounts</option>');
+      expect(html).toContain("Checking entry");
+      expect(html).toContain("Savings entry");
+      expect(html).not.toContain("Other Bank");
+    }
+  });
 });
 
 describe.sequential("Transactions correction server operations", () => {
