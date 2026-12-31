@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 
-import { drizzleAdapter } from "@better-auth/drizzle-adapter";
+import { accessAuthAdapter } from "./access-auth-adapter";
 import type { BetterAuthOptions } from "better-auth";
 import { APIError, createAuthMiddleware, isAPIError } from "better-auth/api";
 import { magicLink } from "better-auth/plugins";
@@ -78,7 +78,7 @@ export function createAuthOptions(
   return {
     baseURL: new URL(config.BETTER_AUTH_URL).origin,
     secret: config.BETTER_AUTH_SECRET,
-    database: drizzleAdapter(database, { provider: "pg", schema }),
+    database: accessAuthAdapter(config, database),
     telemetry: { enabled: false },
     logger: { disabled: true },
     socialProviders: googleSignInAvailable(config) ? {
@@ -143,18 +143,13 @@ export function createAuthOptions(
             if (!grant) throw new APIError("FORBIDDEN", { message: "Unable to complete sign-in" });
             return { data: { ...session, accessGeneration: grant.generation } };
           },
-          after: async (session: { userId: string; createdAt: Date }) => {
-            await database.update(schema.user)
-              .set({ lastSignInAt: sql`greatest(${schema.user.lastSignInAt}, ${session.createdAt.toISOString()}::timestamptz)` })
-              .where(eq(schema.user.id, session.userId));
-          },
         },
       },
       user: {
         create: {
           before: async (user: { email: string }, context: { query?: Record<string, unknown> } | null) => {
-            await requireSignInAccess(user.email, context?.query?.token);
-            return { data: user };
+            const grant = await requireSignInAccess(user.email, context?.query?.token);
+            return { data: { ...user, accessGeneration: grant.generation } };
           },
         },
       },
