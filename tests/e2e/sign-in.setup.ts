@@ -3,16 +3,15 @@ import { promisify } from "node:util";
 import { expect, test, type Page } from "@playwright/test";
 import { Pool } from "pg";
 import { localTestDatabaseUrl } from "../support/local-test-db";
-import { browserEmail, browserOrigin, syntheticServerEnv } from "../support/browser-env";
+import { browserEmail, browserOrigin, mailpitOrigin, syntheticServerEnv } from "../support/browser-env";
 
 // Authentication and MCP setup pages contain one-time credentials.
 test.use({ screenshot: "off", trace: "off", video: "off" });
 
-const mailpit = "http://127.0.0.1:8025";
 type Message = { ID: string; To: { Address: string }[] };
 
 async function messages(): Promise<Message[]> {
-  const response = await fetch(`${mailpit}/api/v1/messages`);
+  const response = await fetch(`${mailpitOrigin}/api/v1/messages`);
   if (!response.ok) throw new Error("Unable to read local Mailpit inbox.");
   return (await response.json()).messages ?? [];
 }
@@ -45,7 +44,7 @@ async function signInThroughMailpit(page: Page) {
     return Boolean(id);
   }, { timeout: 15_000 }).toBe(true);
 
-  const response = await fetch(`${mailpit}/api/v1/message/${encodeURIComponent(id!)}`);
+  const response = await fetch(`${mailpitOrigin}/api/v1/message/${encodeURIComponent(id!)}`);
   if (!response.ok) throw new Error("Unable to read local sign-in message.");
   const message = await response.json();
   // Keep the message and its one-time credentials out of assertion output.

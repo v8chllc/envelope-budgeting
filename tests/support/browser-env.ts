@@ -1,6 +1,16 @@
 import { randomBytes } from "node:crypto";
 
-export const browserOrigin = "http://127.0.0.1:3100";
+function localPort(name: string, fallback: string) {
+  const port = process.env[name] ?? fallback;
+  if (!/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535) throw new Error(`${name} must be a valid TCP port.`);
+  return port;
+}
+
+export const browserPort = localPort("E2E_APP_PORT", "3100");
+const smtpPort = localPort("E2E_MAILPIT_SMTP_PORT", "1025");
+const mailpitPort = localPort("E2E_MAILPIT_HTTP_PORT", "8025");
+export const browserOrigin = `http://127.0.0.1:${browserPort}`;
+export const mailpitOrigin = `http://127.0.0.1:${mailpitPort}`;
 export const browserEmail = "owner@example.invalid";
 
 export function syntheticServerEnv(databaseUrl: string): Record<string, string> & { NODE_ENV: "development" } {
@@ -13,7 +23,7 @@ export function syntheticServerEnv(databaseUrl: string): Record<string, string> 
     MAIL_FROM_EMAIL: "login@example.invalid",
     MAIL_DELIVERY: "mailpit",
     MAILPIT_SMTP_HOST: "127.0.0.1",
-    MAILPIT_SMTP_PORT: "1025",
+    MAILPIT_SMTP_PORT: smtpPort,
     RESEND_API_KEY: "",
     NEXT_TELEMETRY_DISABLED: "1",
   };
