@@ -9,7 +9,7 @@ function localPort(name: string, fallback: string) {
 export const browserPort = localPort("E2E_APP_PORT", "3100");
 const smtpPort = localPort("E2E_MAILPIT_SMTP_PORT", "1025");
 const mailpitPort = localPort("E2E_MAILPIT_HTTP_PORT", "8025");
-export const browserOrigin = `http://127.0.0.1:${browserPort}`;
+export const browserOrigin = new URL(`http://127.0.0.1:${browserPort}`).origin;
 export const mailpitOrigin = `http://127.0.0.1:${mailpitPort}`;
 export const browserEmail = "owner@example.invalid";
 

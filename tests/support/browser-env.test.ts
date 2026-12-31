@@ -33,3 +33,12 @@ it.each(["0", "65536", "3100 --hostname example.invalid", ""])("rejects an inval
   vi.stubEnv("E2E_APP_PORT", port);
   await expect(import("./browser-env")).rejects.toThrow("E2E_APP_PORT must be a valid TCP port.");
 });
+
+it("normalizes the default HTTP port for magic-link origin checks", async () => {
+  vi.stubEnv("E2E_APP_PORT", "80");
+  const { browserPort, browserOrigin, syntheticServerEnv } = await import("./browser-env");
+  expect(browserPort).toBe("80");
+  expect(browserOrigin).toBe("http://127.0.0.1");
+  expect(new URL("http://127.0.0.1:80/api/auth/magic-link/verify").origin).toBe(browserOrigin);
+  expect(syntheticServerEnv("synthetic").BETTER_AUTH_URL).toBe(browserOrigin);
+});
