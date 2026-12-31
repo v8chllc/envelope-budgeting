@@ -3,10 +3,13 @@ import { Resend } from "resend";
 
 import type { ServerConfig } from "./config";
 
-const subject = "Sign in to Envelope Budgeting";
-
-/** Deliver one sign-in URL through the configured server-only mail adapter. */
-export function createMailDelivery(config: ServerConfig): (email: string, url: string) => Promise<void> {
+/** Deliver one sign-in or invitation URL through the configured server-only mail adapter. */
+export function createMailDelivery(config: ServerConfig, kind: "sign-in" | "invitation" = "sign-in"): (email: string, url: string) => Promise<void> {
+  const subject = kind === "invitation" ? "You’re invited to Envelope Budgeting" : "Sign in to Envelope Budgeting";
+  const text = (url: string) => kind === "invitation"
+    ? `You’re invited to Envelope Budgeting. Open this page to request a sign-in link: ${url}`
+    : `Open this link to sign in: ${url}`;
+  const failure = kind === "invitation" ? "Invitation delivery failed" : "Magic-link delivery failed";
   if (config.MAIL_DELIVERY === "mailpit") {
     const transport = nodemailer.createTransport({
       host: config.MAILPIT_SMTP_HOST,
@@ -19,9 +22,9 @@ export function createMailDelivery(config: ServerConfig): (email: string, url: s
     });
     return async (email, url) => {
       try {
-        await transport.sendMail({ from: config.MAIL_FROM_EMAIL, to: email, subject, text: `Open this link to sign in: ${url}` });
+        await transport.sendMail({ from: config.MAIL_FROM_EMAIL, to: email, subject, text: text(url) });
       } catch {
-        throw new Error("Magic-link delivery failed");
+        throw new Error(failure);
       }
     };
   }
@@ -33,11 +36,11 @@ export function createMailDelivery(config: ServerConfig): (email: string, url: s
         from: config.MAIL_FROM_EMAIL,
         to: email,
         subject,
-        text: `Open this link to sign in: ${url}`,
+        text: text(url),
       });
       if (error) throw new Error("Resend rejected delivery");
     } catch {
-      throw new Error("Magic-link delivery failed");
+      throw new Error(failure);
     }
   };
 }
