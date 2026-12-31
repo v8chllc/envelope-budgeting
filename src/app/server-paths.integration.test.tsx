@@ -22,7 +22,8 @@ import HomePage from "./page";
 import CardsHomePage from "./cards/page";
 import TransactionsPage from "./transactions/page";
 import AccountsPage from "./accounts/page";
-import { addAccount, addTag, getTags, getAccountsView, getBalances, addTransaction, getAccounts, editTransaction, deleteTransaction, saveBatch, undoBatch, getTransactions, getChangeLog } from "../server/ledger-operations";
+import AccountsSettingsPage from "./settings/accounts/page";
+import { addAccount, editAccount, deleteAccount, addTag, getTags, getAccountsView, getBalances, addTransaction, getAccounts, editTransaction, deleteTransaction, saveBatch, undoBatch, getTransactions, getChangeLog } from "../server/ledger-operations";
 import SignInPage from "./sign-in/page";
 import OnboardingPage from "./onboarding/page";
 import ClaudePage from "./settings/claude/page";
@@ -659,7 +660,7 @@ describe.sequential("Transactions correction server operations", () => {
 
 it("gates every page through the shared page decision and authorizes credential mutations", async () => {
   const pages = [
-    HomePage, CardsHomePage, TransactionsPage, AccountsPage, SettingsPage, CategoriesPage, CardsPage, MappingsPage, NotesPage, ClaudePage,
+    HomePage, CardsHomePage, TransactionsPage, AccountsPage, AccountsSettingsPage, SettingsPage, CategoriesPage, CardsPage, MappingsPage, NotesPage, ClaudePage,
     () => UploadPage({ params: Promise.resolve({ id: "missing" }) }),
     () => ReconcilePage({ params: Promise.resolve({ id: "missing" }) }),
     () => CategorizePage({ params: Promise.resolve({ id: "missing" }) }),
@@ -728,4 +729,32 @@ it("reads the signed-in owner's account details and balances from the ledger and
   state.config = parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "" });
   expect(await getAccountsView()).toBeNull();
   await expect(AccountsPage()).rejects.toThrow(/^REDIRECT \/sign-in$/);
+});
+
+it("gates account settings and its mutations to the current allowlisted owner", async () => {
+  const input = { name: "Example Savings", kind: "savings" as const, tagId: null, minimumBalanceCents: 1000 };
+  expect(await getAccounts()).toBeNull();
+  expect(await getTags()).toBeNull();
+  expect(await addAccount(input)).toBeNull();
+  expect(await editAccount("other-bank", input)).toBeNull();
+  expect(await deleteAccount("other-bank")).toBeNull();
+  await expect(AccountsSettingsPage()).rejects.toThrow(/^REDIRECT \/sign-in$/);
+  await signIn();
+  await pool.query(`insert into "user" (id, name, email) values ('other-owner','Example','other@example.invalid');
+    insert into budget_account (id, user_id, name, kind) values ('other-bank','other-owner','Other Bank','checking');`);
+  expect(await editAccount("other-bank", input)).toBeNull();
+  expect(await deleteAccount("other-bank")).toBeNull();
+  expect(await addAccount(input)).toEqual({ ok: true });
+  expect(renderToStaticMarkup(await AccountsSettingsPage())).toContain("Example Savings");
+  expect(renderToStaticMarkup(await AccountsSettingsPage())).not.toContain("Other Bank");
+  const [account] = (await getAccounts())!;
+  const before = (await pool.query("select * from budget_account order by id")).rows;
+  state.config = parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "" });
+  expect(await getAccounts()).toBeNull();
+  expect(await getTags()).toBeNull();
+  expect(await addAccount({ ...input, name: "Another" })).toBeNull();
+  expect(await editAccount(account.id, { ...input, name: "Changed" })).toBeNull();
+  expect(await deleteAccount(account.id)).toBeNull();
+  expect((await pool.query("select * from budget_account order by id")).rows).toEqual(before);
+  await expect(AccountsSettingsPage()).rejects.toThrow(/^REDIRECT \/sign-in$/);
 });
