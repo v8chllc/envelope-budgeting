@@ -19,8 +19,8 @@ function requireSuccess(result: { ok: true } | { error: unknown } | null) {
 export async function seedDemo({ withoutKey = false }: { withoutKey?: boolean } = {}) {
   const config = getServerConfig();
   demoDatabaseUrl(config.DATABASE_URL);
-  const [email] = config.AUTH_EMAIL_ALLOWLIST;
-  if (config.AUTH_EMAIL_ALLOWLIST.size !== 1 || !email?.endsWith(".invalid")) {
+  const [email] = config.OWNER_EMAILS;
+  if (config.OWNER_EMAILS.size !== 1 || !email?.endsWith(".invalid")) {
     throw new Error("Demo seed requires one synthetic allowlisted address.");
   }
   const userId = await writeLedger(async (tx) => {

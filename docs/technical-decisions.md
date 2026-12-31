@@ -17,11 +17,13 @@ Configuration is validated when a server operation first needs it. Builds do
 not require production settings or open database connections. Invalid settings
 produce a fixed error message without supplied values.
 
-The comma-separated email allowlist is normalized to exact email addresses.
+The comma-separated `OWNER_EMAILS` setting is normalized to exact addresses.
 Missing, empty or whitespace-only admits nobody; wildcards and malformed entries
-are invalid. This is a single-user application, so only the configured address
-receives a sign-in link. The same allowlist guards user creation, session
-creation and page access, including previously created accounts and sessions.
+are invalid. Configured owners and enabled invitations can sign in. One shared
+policy checks delivery, user creation, session creation, page and server access
+and MCP authentication. Each invitation grant has a generation that changes
+when access changes; links and sessions from old generations cannot be reused.
+Accounts retain the timestamp of their latest sign-in.
 Requests for disallowed addresses return the same accepted response as allowed
 addresses, preventing account enumeration.
 
@@ -64,12 +66,12 @@ without an MCP key is redirected to `/onboarding`; with a key, `/sign-in` and
 `/onboarding` go to `/`. The MCP key is stored only as a SHA-256 hash and is a
 bearer credential for `/api/mcp` only; it grants no page access. Settings and
 run operations also validate
-the session and current allowlist before reading or changing budgeting data. Sign-out deletes the session through Better Auth, clears its
+the session and current access before reading or changing budgeting data. Sign-out deletes the session through Better Auth, clears its
 cookie and returns to `/sign-in`. Server checks protect the data boundary;
 client state controls the presentation of sign-in and Settings forms.
 
-The five authentication tables are `user`, `session`, `account`, `verification`
-and `rate_limit`. They use adapter-compatible schema shapes and UTC-aware
+The authentication tables are `user`, `session`, `account`, `verification`
+and `rate_limit`, with access grants in `user_access`. They use adapter-compatible schema shapes and UTC-aware
 timestamps. Budgeting and ledger tables are governed by [budget-model.md](budget-model.md). Committed Drizzle migrations are run
 explicitly, never as part of an application build.
 

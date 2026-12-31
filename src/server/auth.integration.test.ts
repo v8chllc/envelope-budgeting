@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { format } from "node:util";
 import { betterAuth } from "better-auth";
 import { eq } from "drizzle-orm";
@@ -9,6 +9,7 @@ import { localTestDatabaseUrl } from "../../tests/support/local-test-db";
 import * as schema from "../db/schema";
 import { createAuthOptions } from "./auth-options";
 import { parseServerConfig } from "./config";
+import { canUseSession, getEmailAccess } from "./user-access";
 
 const databaseUrl = localTestDatabaseUrl(process.env.TEST_DATABASE_URL);
 const pool = new Pool({ connectionString: databaseUrl });
@@ -18,7 +19,7 @@ const environment = {
   BETTER_AUTH_URL: "http://localhost:3000", BETTER_AUTH_SECRET: "synthetic-integration-secret-at-least-32-characters",
   MAIL_FROM_EMAIL: "login@example.invalid", MAIL_DELIVERY: "mailpit", MAILPIT_SMTP_HOST: "127.0.0.1", MAILPIT_SMTP_PORT: "1025",
 };
-const config = parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "owner@example.invalid" });
+const config = parseServerConfig({ ...environment, OWNER_EMAILS: "owner@example.invalid" });
 function request(email: string, ip: string) {
   return new Request("http://localhost:3000/api/auth/sign-in/magic-link", {
     method: "POST", headers: { "content-type": "application/json", origin: "http://localhost:3000", "x-forwarded-for": ip },
@@ -26,7 +27,7 @@ function request(email: string, ip: string) {
   });
 }
 const observe = async (response: Response) => ({ status: response.status, headers: [...response.headers].sort(), body: await response.text() });
-beforeEach(async () => { await pool.query('TRUNCATE "session", "account", "user", "verification", "rate_limit" CASCADE'); });
+beforeEach(async () => { await pool.query('TRUNCATE "session", "account", "user", "verification", "rate_limit", "user_access" CASCADE'); });
 afterAll(async () => { await pool.end(); });
 
 describe.sequential("real Better Auth handler with captured delivery", () => {
@@ -61,9 +62,58 @@ describe.sequential("real Better Auth handler with captured delivery", () => {
     expect(second.headers.has("set-cookie")).toBe(false);
     expect(second.headers.get("location")).toContain("INVALID_TOKEN");
   });
+  it("admits an invited person only during the current grant generation, records sign-in, and preserves the account", async () => {
+    const email = "invited@example.invalid";
+    const generation = randomUUID();
+    await database.insert(schema.userAccess).values({ email, generation });
+    const links: string[] = [];
+    const auth = betterAuth(createAuthOptions(config, database, async (_email, url) => { links.push(url); }));
+    expect(await getEmailAccess(parseServerConfig({ ...environment, OWNER_EMAILS: "" }), database, email)).toBeNull();
+    await auth.handler(request(email, "192.0.2.100"));
+    expect(links).toHaveLength(1);
+    const first = await auth.handler(new Request(links[0]));
+    expect(first.headers.has("set-cookie")).toBe(true);
+    const [user] = await database.select().from(schema.user).where(eq(schema.user.email, email));
+    expect(user.lastSignInAt).toBeInstanceOf(Date);
+    const [session] = await database.select().from(schema.session).where(eq(schema.session.userId, user.id));
+    expect(session.accessGeneration).toBe(generation);
+    expect(await canUseSession(config, database, email, session.accessGeneration)).toBe(true);
+    await auth.handler(request(email, "192.0.2.101"));
+    await database.update(schema.userAccess).set({ enabled: false, generation: randomUUID() }).where(eq(schema.userAccess.email, email));
+    expect(await canUseSession(config, database, email, session.accessGeneration)).toBe(false);
+    expect((await auth.handler(new Request(links[1]))).headers.has("set-cookie")).toBe(false);
+    await database.update(schema.userAccess).set({ enabled: true, generation: randomUUID() }).where(eq(schema.userAccess.email, email));
+    expect(await canUseSession(config, database, email, session.accessGeneration)).toBe(false);
+    await auth.handler(request(email, "192.0.2.102"));
+    expect((await auth.handler(new Request(links[2]))).headers.has("set-cookie")).toBe(true);
+    const [same] = await database.select().from(schema.user).where(eq(schema.user.email, email));
+    expect(same.id).toBe(user.id);
+    expect(same.lastSignInAt!.getTime()).toBeGreaterThanOrEqual(user.lastSignInAt!.getTime());
+    await database.delete(schema.session).where(eq(schema.session.userId, user.id));
+    expect((await database.select().from(schema.user).where(eq(schema.user.id, user.id)))[0].lastSignInAt).toEqual(same.lastSignInAt);
+    await database.delete(schema.userAccess).where(eq(schema.userAccess.email, email));
+  });
+
+  it("does not revive a delivered or in-flight link after access changes", async () => {
+    const email = "invited@example.invalid";
+    await database.insert(schema.userAccess).values({ email, generation: randomUUID() });
+    const links: string[] = [];
+    const auth = betterAuth(createAuthOptions(config, database, async (_email, url) => { links.push(url); }));
+    await auth.handler(request(email, "192.0.2.103"));
+    const racing = betterAuth(createAuthOptions(config, database, async (_email, url) => {
+      links.push(url);
+      await database.update(schema.userAccess).set({ enabled: false, generation: randomUUID() }).where(eq(schema.userAccess.email, email));
+      await database.update(schema.userAccess).set({ enabled: true, generation: randomUUID() }).where(eq(schema.userAccess.email, email));
+    }));
+    await racing.handler(request(email, "192.0.2.104"));
+    expect(links).toHaveLength(2);
+    for (const link of links) expect((await auth.handler(new Request(link))).headers.has("set-cookie")).toBe(false);
+    expect(await database.select().from(schema.user).where(eq(schema.user.email, email))).toHaveLength(0);
+    await database.delete(schema.userAccess).where(eq(schema.userAccess.email, email));
+  });
   it("refuses account creation when a link was issued by another allowlist", async () => {
     const links: string[] = [];
-    const issuer = betterAuth(createAuthOptions(parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "other@example.invalid" }), database, async (_email, url) => { links.push(url); }));
+    const issuer = betterAuth(createAuthOptions(parseServerConfig({ ...environment, OWNER_EMAILS: "other@example.invalid" }), database, async (_email, url) => { links.push(url); }));
     expect((await issuer.handler(request("other@example.invalid", "192.0.2.20"))).status).toBe(200);
     expect(links).toHaveLength(1);
     const restricted = betterAuth(createAuthOptions(config, database, async () => { throw new Error("unexpected delivery"); }));
@@ -73,7 +123,7 @@ describe.sequential("real Better Auth handler with captured delivery", () => {
   });
   it("refuses new sessions for an existing account removed from the allowlist", async () => {
     const links: string[] = [];
-    const issuer = betterAuth(createAuthOptions(parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "other@example.invalid" }), database, async (_email, url) => { links.push(url); }));
+    const issuer = betterAuth(createAuthOptions(parseServerConfig({ ...environment, OWNER_EMAILS: "other@example.invalid" }), database, async (_email, url) => { links.push(url); }));
     await issuer.handler(request("other@example.invalid", "192.0.2.22"));
     expect((await issuer.handler(new Request(links[0]))).headers.has("set-cookie")).toBe(true);
     expect(await database.select().from(schema.session)).toHaveLength(1);
@@ -190,7 +240,7 @@ describe.sequential("real Better Auth handler with captured delivery", () => {
     }
   });
   it("routes auth with a normalized loopback URL", async () => {
-    const urlConfig = parseServerConfig({ ...environment, BETTER_AUTH_URL: "http://localhost:3000\\", AUTH_EMAIL_ALLOWLIST: "owner@example.invalid" });
+    const urlConfig = parseServerConfig({ ...environment, BETTER_AUTH_URL: "http://localhost:3000\\", OWNER_EMAILS: "owner@example.invalid" });
     const auth = betterAuth(createAuthOptions(urlConfig, database, async () => {}));
     expect((await auth.handler(request("owner@example.invalid", "192.0.2.91"))).status).toBe(200);
   });
@@ -250,7 +300,7 @@ describe.sequential("real Better Auth handler with captured delivery", () => {
 });
 
 const googleSettings = { GOOGLE_CLIENT_ID: "synthetic-google-client", GOOGLE_CLIENT_SECRET: "synthetic-google-secret" };
-const googleConfig = parseServerConfig({ ...environment, ...googleSettings, AUTH_EMAIL_ALLOWLIST: "owner@example.invalid" });
+const googleConfig = parseServerConfig({ ...environment, ...googleSettings, OWNER_EMAILS: "owner@example.invalid" });
 const googleOrigin = "http://localhost:3000";
 function googleStart(extra: Record<string, unknown> = {}) {
   return new Request(googleOrigin + "/api/auth/sign-in/social", {

@@ -3,11 +3,11 @@ import { z } from "zod";
 const defaultSecret = "better-auth-secret-12345678901234567890";
 const email = z.email();
 
-const allowlist = z.string().optional().transform((value, context) => {
+const ownerEmails = z.string().optional().transform((value, context) => {
   if (!value?.trim()) return new Set<string>();
   const entries = value.split(",").map((entry) => entry.trim().toLowerCase());
   if (entries.some((entry) => !email.safeParse(entry).success)) {
-    context.addIssue({ code: "custom", message: "Invalid email allowlist" });
+    context.addIssue({ code: "custom", message: "Invalid owner email list" });
     return z.NEVER;
   }
   return new Set(entries);
@@ -23,7 +23,7 @@ const rawSchema = z.object({
   DATABASE_URL: z.url().refine((value) => ["postgres:", "postgresql:"].includes(new URL(value).protocol), "Expected a PostgreSQL URL"),
   BETTER_AUTH_URL: url,
   BETTER_AUTH_SECRET: z.string().trim().min(32).refine((value) => value !== defaultSecret && !value.startsWith("replace-"), "Set a unique Better Auth secret"),
-  AUTH_EMAIL_ALLOWLIST: allowlist,
+  OWNER_EMAILS: ownerEmails,
   MAIL_FROM_EMAIL: z.email(),
   MAIL_DELIVERY: z.enum(["mailpit", "resend"]),
   MAILPIT_SMTP_HOST: z.string().optional(),
@@ -64,10 +64,10 @@ export function parseServerConfig(environment: Record<string, string | undefined
   throw new Error("Invalid server configuration");
 }
 
-/** Test an email against the normalized, fail-closed server allowlist. */
-export function isAllowedEmail(config: ServerConfig, address: string): boolean {
+/** Test an email against the normalized owner email list. */
+export function isOwnerEmail(config: ServerConfig, address: string): boolean {
   const normalized = address.trim().toLowerCase();
-  return email.safeParse(normalized).success && config.AUTH_EMAIL_ALLOWLIST.has(normalized);
+  return email.safeParse(normalized).success && config.OWNER_EMAILS.has(normalized);
 }
 
 /** Google is optional and registered only with both credentials. */

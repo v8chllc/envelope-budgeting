@@ -18,7 +18,7 @@ const state = vi.hoisted(() => ({ allowed: new Set<string>() }));
 vi.mock("server-only", () => ({}));
 vi.mock("@/server/database", () => ({ getDatabase: () => database }));
 vi.mock("@/server/env", () => ({ getServerConfig: () => ({
-  AUTH_EMAIL_ALLOWLIST: state.allowed, BETTER_AUTH_URL: "http://localhost:3000",
+  OWNER_EMAILS: state.allowed, BETTER_AUTH_URL: "http://localhost:3000",
 }) }));
 
 const pool = new Pool({ connectionString: localTestDatabaseUrl(process.env.TEST_DATABASE_URL) });

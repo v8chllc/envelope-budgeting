@@ -13,8 +13,9 @@ the disposable loopback `envelope_budgeting_test` database.
 
 Every application page checks the session on the server. A client-only check is
 insufficient. Keep configuration, database access, mail and authentication on
-the server. Never add migrations to a build or deploy command. Preserve the
-allowlist at delivery, user creation, session creation and page access.
+the server. Never add migrations to a build or deploy command. Enforce current
+access at delivery, user creation, session creation, page and server operation
+access, and MCP authentication. Owners come only from OWNER_EMAILS.
 
 Run the quality commands below. With local services running, also migrate the
 test database and run `mise exec -- pnpm test:integration` as documented in the
