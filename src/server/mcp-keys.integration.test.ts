@@ -9,7 +9,7 @@ import { authenticateMcpKey, createMcpKey, getMcpKeyMetadata, replaceMcpKey } fr
 const state = vi.hoisted(() => ({ allowed: new Set<string>() }));
 vi.mock("server-only", () => ({}));
 vi.mock("./database", () => ({ getDatabase: () => database }));
-vi.mock("./env", () => ({ getServerConfig: () => ({ AUTH_EMAIL_ALLOWLIST: state.allowed }) }));
+vi.mock("./env", () => ({ getServerConfig: () => ({ OWNER_EMAILS: state.allowed }) }));
 
 const pool = new Pool({ connectionString: localTestDatabaseUrl(process.env.TEST_DATABASE_URL) });
 const database = drizzle(pool, { schema });

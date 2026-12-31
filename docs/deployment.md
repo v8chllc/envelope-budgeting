@@ -12,7 +12,7 @@ Git, screenshots, logs or a pull request:
 - `DATABASE_URL` — Neon direct, non-pooled PostgreSQL connection string.
 - `BETTER_AUTH_URL` — canonical HTTPS application origin.
 - `BETTER_AUTH_SECRET` — unique secret of at least 32 characters.
-- `AUTH_EMAIL_ALLOWLIST` — the allowed email address; no wildcard.
+- `OWNER_EMAILS` — comma-separated owner emails; no wildcard.
 - `MAIL_FROM_EMAIL` — verified sender address.
 - `MAIL_DELIVERY` — Resend delivery mode.
 - `RESEND_API_KEY` — Resend credentials.
@@ -65,8 +65,10 @@ Agents never run production migrations or change provider settings.
    in shell history. Use the repository's pinned Node and pnpm toolchain.
 4. Run `pnpm db:migrate` by hand. Never run a production migration during a
    build, CI test, automatic deployment or scheduled task.
-5. Check the deployment at `https://budget.v8ch.com`, request one sign-in link
+5. Before merging the Users feature, add `OWNER_EMAILS` with the current owner address in Vercel, keeping `AUTH_EMAIL_ALLOWLIST` for the previous deployment.
+6. Check the deployment at `https://budget.v8ch.com`, request one sign-in link
    for the allowed address and confirm sign-in and sign-out.
+7. Once the new deployment is live and sign-in works, remove `AUTH_EMAIL_ALLOWLIST` from Vercel.
 
 For the first release, sign-in requires the auth migration even when the app
 has deployed successfully. A successful build alone does not establish that

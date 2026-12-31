@@ -4,7 +4,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { user } from "../db/auth-schema";
 import { mcpKey } from "../db/mcp-schema";
-import { isAllowedEmail } from "./config";
+import { getEmailAccess } from "./user-access";
 import { getDatabase } from "./database";
 import { getServerConfig } from "./env";
 
@@ -69,7 +69,7 @@ export async function authenticateMcpKey(key: string | null) {
     const [owner] = await tx.select({ userId: user.id, email: user.email })
       .from(mcpKey).innerJoin(user, eq(mcpKey.userId, user.id))
       .where(eq(mcpKey.keyHash, hash)).for("update");
-    if (!owner || !isAllowedEmail(getServerConfig(), owner.email)) return null;
+    if (!owner || !await getEmailAccess(getServerConfig(), tx, owner.email)) return null;
 
     const [identity] = await tx.update(mcpKey).set({ lastUsedAt: new Date() })
       .where(and(eq(mcpKey.userId, owner.userId), eq(mcpKey.keyHash, hash)))

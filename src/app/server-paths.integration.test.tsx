@@ -51,7 +51,7 @@ const pool = new Pool({ connectionString: databaseUrl });
 const database = drizzle(pool, { schema });
 const environment = {
   NODE_ENV: "test", DATABASE_URL: databaseUrl, BETTER_AUTH_URL: "http://localhost:3000",
-  BETTER_AUTH_SECRET: "synthetic-page-integration-secret-at-least-32-characters", AUTH_EMAIL_ALLOWLIST: "owner@example.invalid",
+  BETTER_AUTH_SECRET: "synthetic-page-integration-secret-at-least-32-characters", OWNER_EMAILS: "owner@example.invalid",
   MAIL_FROM_EMAIL: "login@example.invalid", MAIL_DELIVERY: "mailpit", MAILPIT_SMTP_HOST: "127.0.0.1", MAILPIT_SMTP_PORT: "1025",
 };
 const config = parseServerConfig(environment);
@@ -170,7 +170,7 @@ describe.sequential("exported page and sign-out server paths", () => {
   });
   it("denies an existing session after its address is removed from the allowlist", async () => {
     await signIn();
-    state.config = parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "" });
+    state.config = parseServerConfig({ ...environment, OWNER_EMAILS: "" });
     await expect(HomePage()).rejects.toThrow(/^REDIRECT \/sign-in$/);
   });
 });
@@ -182,7 +182,7 @@ describe.sequential("Cards and Upload server paths", () => {
     if (mode === "expired" || mode === "removed") await signIn();
     if (mode === "invalid") state.headers = new Headers({ cookie: "better-auth.session_token=invalid" });
     if (mode === "expired") await pool.query('update "session" set expires_at = now() - interval \'1 day\'');
-    if (mode === "removed") state.config = parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "" });
+    if (mode === "removed") state.config = parseServerConfig({ ...environment, OWNER_EMAILS: "" });
     await expect(uploadPage("missing")).rejects.toThrow(/^REDIRECT \/sign-in$/);
     await expect(submitUpload("missing", new FormData())).rejects.toThrow(/^REDIRECT \/sign-in$/);
   });
@@ -366,7 +366,7 @@ describe.sequential("Cards reset server action", () => {
     const current = (await getCardsHome())!.find((item) => item.id === selected.id)!.run!;
     const before = await snapshot();
     if (mode === "anonymous") state.headers = new Headers();
-    else state.config = parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "" });
+    else state.config = parseServerConfig({ ...environment, OWNER_EMAILS: "" });
     vi.mocked(revalidatePath).mockClear();
     await expect(submitReset(selected.id, current.id)).rejects.toThrow(/^REDIRECT \/sign-in$/);
     expect(await snapshot()).toEqual(before);
@@ -398,7 +398,7 @@ describe.sequential("Reconcile server paths", () => {
     if (mode === "expired" || mode === "removed") await signIn();
     if (mode === "invalid") state.headers = new Headers({ cookie: "better-auth.session_token=invalid" });
     if (mode === "expired") await pool.query('update "session" set expires_at = now() - interval \'1 day\'');
-    if (mode === "removed") state.config = parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "" });
+    if (mode === "removed") state.config = parseServerConfig({ ...environment, OWNER_EMAILS: "" });
     await expect(page("missing")).rejects.toThrow(/^REDIRECT \/sign-in$/);
   });
   it("returns 404 for an unknown card and redirects a card without a run to Upload", async () => {
@@ -451,7 +451,7 @@ describe.sequential("Categorize server paths", () => {
     if (mode === "expired" || mode === "removed") await signIn();
     if (mode === "invalid") state.headers = new Headers({ cookie: "better-auth.session_token=invalid" });
     if (mode === "expired") await pool.query('update "session" set expires_at = now() - interval \'1 day\'');
-    if (mode === "removed") state.config = parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "" });
+    if (mode === "removed") state.config = parseServerConfig({ ...environment, OWNER_EMAILS: "" });
     await expect(page("missing")).rejects.toThrow(/^REDIRECT \/sign-in$/);
   });
   it("returns 404 for an unknown Categorize card and redirects a card without a run to Upload", async () => {
@@ -498,7 +498,7 @@ describe.sequential("Split server paths", () => {
     if (mode === "expired" || mode === "removed") await signIn();
     if (mode === "invalid") state.headers = new Headers({ cookie: "better-auth.session_token=invalid" });
     if (mode === "expired") await pool.query('update "session" set expires_at = now() - interval \'1 day\'');
-    if (mode === "removed") state.config = parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "" });
+    if (mode === "removed") state.config = parseServerConfig({ ...environment, OWNER_EMAILS: "" });
     await expect(page("missing")).rejects.toThrow(/^REDIRECT \/sign-in$/);
     await expect(submitMarkEntered("missing", "unknown-run")).rejects.toThrow(/^REDIRECT \/sign-in$/);
   });
@@ -597,7 +597,7 @@ describe.sequential("Transactions server page", () => {
     state.headers = new Headers({ cookie: "better-auth.session_token=invalid" });
     await expect(TransactionsPage()).rejects.toThrow(/^REDIRECT \/sign-in$/);
     await signIn();
-    state.config = parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "" });
+    state.config = parseServerConfig({ ...environment, OWNER_EMAILS: "" });
     await expect(TransactionsPage()).rejects.toThrow(/^REDIRECT \/sign-in$/);
   });
 
@@ -739,7 +739,7 @@ it("gates every page through the shared page decision and authorizes credential 
   expect(revalidatePath).toHaveBeenCalledWith("/settings/claude");
   expect(replacement.key !== created.key).toBe(true);
   expect(renderToStaticMarkup(await ClaudePage()).includes(replacement.key)).toBe(false);
-  state.config = parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "" });
+  state.config = parseServerConfig({ ...environment, OWNER_EMAILS: "" });
   for (const page of [...pages, OnboardingPage]) await expect(page()).rejects.toThrow(/^REDIRECT \/sign-in$/);
   await expect(createKey()).rejects.toThrow(/^REDIRECT \/sign-in$/);
   await expect(replaceKey()).rejects.toThrow(/^REDIRECT \/sign-in$/);

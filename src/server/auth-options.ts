@@ -8,27 +8,35 @@ import { eq, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
 import * as schema from "../db/schema";
-import { googleSignInAvailable, isAllowedEmail, type ServerConfig } from "./config";
+import { googleSignInAvailable, type ServerConfig } from "./config";
+import { getEmailAccess } from "./user-access";
 import type { FailureLogger } from "./failure-logger";
 
 const tokenHash = (token: string) => createHash("sha256").update(token).digest("hex");
 
 /** Keep disallowed addresses indistinguishable at the delivery boundary. */
 export function guardedMagicLinkSender(
-  config: ServerConfig,
+  access: (email: string) => ReturnType<typeof getEmailAccess>,
   deliver: (email: string, url: string) => Promise<void>,
   revoke: (token: string) => Promise<void>,
   activate: (pending: string, delivered: string) => Promise<void>,
   logFailure?: FailureLogger,
 ) {
   return async ({ email, url, token }: { email: string; url: string; token: string }) => {
-    if (!isAllowedEmail(config, email)) return;
-    const delivered = randomBytes(32).toString("base64url");
+    const grant = await access(email);
+    if (!grant) return;
+    const random = randomBytes(32).toString("base64url");
+    const delivered = grant.owner ? random : `${grant.generation}.${random}`;
     const deliveryUrl = new URL(url);
     deliveryUrl.searchParams.set("token", delivered);
     try {
       await deliver(email, deliveryUrl.toString());
-      await activate(token, delivered);
+      const current = await access(email);
+      if (current && current.owner === grant.owner && current.generation === grant.generation) {
+        await activate(token, delivered);
+      } else {
+        await revoke(token);
+      }
     } catch {
       logFailure?.({ severity: "error", event: "authentication_delivery_failure", errorCode: "AUTH_DELIVERY_FAILED" });
       await revoke(token);
@@ -44,10 +52,18 @@ export function createAuthOptions(
   deliver: (email: string, url: string) => Promise<void>,
   logFailure?: FailureLogger,
 ) {
+  const access = (email: string) => getEmailAccess(config, database, email);
+  async function requireSignInAccess(email: string, token: unknown) {
+    const grant = await access(email);
+    if (!grant || (!grant.owner && (typeof token !== "string" || token.split(".")[0] !== grant.generation))) {
+      throw new APIError("FORBIDDEN", { message: "Unable to complete sign-in" });
+    }
+    return grant;
+  }
   const validateUserInfo: NonNullable<NonNullable<BetterAuthOptions["user"]>["validateUserInfo"]> = async ({ user, source }) => {
     if (source.method !== "oauth" || source.oauth?.providerId !== "google") return;
     const denied = { error: "sign_in_refused" };
-    if (!user.id || !user.email || user.emailVerified !== true || !isAllowedEmail(config, user.email)) return denied;
+    if (!user.id || !user.email || user.emailVerified !== true || !await access(user.email)) return denied;
     const [existing] = await database.select({ email: schema.user.email }).from(schema.user).where(eq(schema.user.id, user.id));
     if (!existing || existing.email !== user.email) return denied;
   };
@@ -58,6 +74,7 @@ export function createAuthOptions(
     return { data: { ...account, accessToken: null, refreshToken: null, idToken: null,
       accessTokenExpiresAt: null, refreshTokenExpiresAt: null } };
   };
+
   return {
     baseURL: new URL(config.BETTER_AUTH_URL).origin,
     secret: config.BETTER_AUTH_SECRET,
@@ -86,7 +103,10 @@ export function createAuthOptions(
     onAPIError: { errorURL: "/sign-in", onError: (error: unknown) => {
       if (!isAPIError(error)) throw new APIError("INTERNAL_SERVER_ERROR", { message: "Authentication failed" });
     } },
-    session: { expiresIn: 60 * 60 * 24 * 7, updateAge: 60 * 60 * 24 },
+    session: {
+      expiresIn: 60 * 60 * 24 * 7, updateAge: 60 * 60 * 24,
+      additionalFields: { accessGeneration: { type: "string" as const, required: false, input: false } },
+    },
     rateLimit: { enabled: true, storage: "database" as const, customStorage: {
       consume: async (key: string, rule: { window: number; max: number }) => {
         try {
@@ -113,21 +133,27 @@ export function createAuthOptions(
       account: { create: { before: discardGoogleTokens }, update: { before: discardGoogleTokens } },
       session: {
         create: {
-          before: async (session: { userId: string }) => {
+          before: async (session: { userId: string }, context: { query?: Record<string, unknown>; path?: string; params?: Record<string, unknown> } | null) => {
             const [user] = await database.select({ email: schema.user.email }).from(schema.user).where(eq(schema.user.id, session.userId));
-            if (!user || !isAllowedEmail(config, user.email)) {
+            if (!user) {
               throw new APIError("FORBIDDEN", { message: "Unable to complete sign-in" });
             }
-            return { data: session };
+            const grant = context?.path === "/callback/:id" && context.params?.id === "google"
+              ? await access(user.email) : await requireSignInAccess(user.email, context?.query?.token);
+            if (!grant) throw new APIError("FORBIDDEN", { message: "Unable to complete sign-in" });
+            return { data: { ...session, accessGeneration: grant.generation } };
+          },
+          after: async (session: { userId: string; createdAt: Date }) => {
+            await database.update(schema.user)
+              .set({ lastSignInAt: sql`greatest(${schema.user.lastSignInAt}, ${session.createdAt.toISOString()}::timestamptz)` })
+              .where(eq(schema.user.id, session.userId));
           },
         },
       },
       user: {
         create: {
-          before: async (user: { email: string }) => {
-            if (!isAllowedEmail(config, user.email)) {
-              throw new APIError("FORBIDDEN", { message: "Unable to complete sign-in" });
-            }
+          before: async (user: { email: string }, context: { query?: Record<string, unknown> } | null) => {
+            await requireSignInAccess(user.email, context?.query?.token);
             return { data: user };
           },
         },
@@ -138,7 +164,7 @@ export function createAuthOptions(
       // The pending identifier is replaced only after successful delivery.
       storeToken: { type: "custom-hasher", hash: async (token) => tokenHash(token) },
       rateLimit: { window: 60, max: 5 },
-      sendMagicLink: guardedMagicLinkSender(config, deliver, async (token) => {
+      sendMagicLink: guardedMagicLinkSender(access, deliver, async (token) => {
         // Better Auth stores the custom-hasher result as the identifier.
         await database.delete(schema.verification).where(
           eq(schema.verification.identifier, tokenHash(token)),

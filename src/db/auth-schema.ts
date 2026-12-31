@@ -17,6 +17,7 @@ export const user = pgTable("user", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
   email: text("email").notNull().unique(),
+  lastSignInAt: timestamp("last_sign_in_at", { withTimezone: true }),
   emailVerified: boolean("email_verified").default(false).notNull(),
   image: text("image"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
@@ -26,11 +27,19 @@ export const user = pgTable("user", {
     .notNull(),
 });
 
+// An enabled grant permits an invited address to use its own budget.
+export const userAccess = pgTable("user_access", {
+  email: text("email").primaryKey(),
+  enabled: boolean("enabled").notNull().default(true),
+  generation: text("generation").notNull(),
+});
+
 export const session = pgTable(
   "session",
   {
     id: text("id").primaryKey(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    accessGeneration: text("access_generation"),
     token: text("token").notNull().unique(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true })

@@ -43,7 +43,7 @@ tables require a `user_id` referencing the auth user with deletion restricted.
 Runs and run rows belong to their card's user. Reads and mutations are limited
 to the owner's records; edits preserve ownership. Inserts take ownership from
 the session, the authenticated MCP key or the explicit seed owner. Every
-Settings page and server operation validates the session and current allowlist
+Settings page and server operation validates the session and current access
 before accessing budgeting data. Database constraints enforce case-insensitive
 name uniqueness, supported card formats and restrictive folder references.
 Settings mutations validate ancestry within a transaction and serialize
@@ -80,7 +80,7 @@ balance, open selections, category assignments and sources, and completion
 state. The Cards row returns to Upload with empty figures. Card definitions,
 folders and categories, saved payee mappings and transaction notes, and other
 cards' runs and rows are preserved. Reset checks the session and current
-allowlist, shares the run and Settings transaction lock, and requires the
+access, shares the run and Settings transaction lock, and requires the
 confirmed run ID to still be current. A stale or failed reset reports an error.
 
 ## Accounts, tags and ledger
@@ -315,7 +315,7 @@ development and test databases.
 
 The stateless `/api/mcp` endpoint authenticates the current Bearer key. It
 takes the owner and audit actor from that authentication, never from tool
-arguments. Revoked keys and keys whose owners are no longer allowlisted
+arguments. Revoked keys and keys whose owners are no longer have access
 are refused. Read tools, including categories and balances, return only the
 key owner's data. Writes use the same validated budget and ledger operations as
 the application, restricted to the key owner's records. Foreign category or
@@ -533,7 +533,7 @@ successful category, tick or balance operation clears `done_at`, including a
 save of an unchanged value. Unticking retains the row's category while excluding
 its amount from Split. Replacing the upload starts a new run.
 
-Both pages check the server session and allowlist, return 404 for an unknown
+Both pages check the server session and access, return 404 for an unknown
 card, and redirect a card without a run to Upload. Categorize redirects a
 nonzero difference to Reconcile. Split redirects a nonzero difference to
 Reconcile and uncategorized open rows to Categorize. Category saves resolve the

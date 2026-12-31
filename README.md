@@ -28,8 +28,8 @@ Edit `.env.local` locally. Replace `BETTER_AUTH_SECRET` with a unique random
 secret of at least 32 characters that does not start with `replace-` (for
 example, generate one with `openssl rand -base64 32`). Keep the local URLs,
 Mailpit mode and loopback host settings. Use a made-up address such as
-`owner@example.invalid` in `AUTH_EMAIL_ALLOWLIST` for development. A missing or
-blank allowlist admits nobody; `*` is invalid.
+`owner@example.invalid` in `OWNER_EMAILS` for development. A missing or
+blank owner list admits nobody; `*` is invalid.
 
 Export the local environment before running database commands; Next.js loads
 `.env.local` itself, while Drizzle reads the shell environment:
@@ -90,7 +90,7 @@ mise exec -- pnpm dev
 The seed **replaces all local demo budget and ledger rows**, including the
 change log, and preserves sign-in users and sessions. It truncates the related budget
 tables together before creating synthetic data. It resolves the configured
-synthetic allowlisted address on the reserved `.invalid` domain and creates its
+synthetic owner address on the reserved `.invalid` domain and creates its
 user if missing. It accepts only the loopback `envelope_budgeting_dev` or `envelope_budgeting_test` database.
 Sign in at http://localhost:3000/sign-in with the configured synthetic address
 and follow the link in Mailpit at http://127.0.0.1:8025. Each default seed
@@ -304,7 +304,7 @@ Run `pnpm dev` through mise and open `/sign-in` in a signed-out browser:
 1. **Form:** reload `/sign-in` to see the initial form.
 2. **Link sent:** enter a valid synthetic address and submit. An accepted
    request displays the link-sent message whether or not that address is in
-   the allowlist. For an allowed address, open its message in Mailpit and use
+   the owner list or invitations. For an allowed address, open its message in Mailpit and use
    the link to reach Budget; sign out to return.
 3. **Send failed:** from the same browser, submit six times within 60 seconds.
    The sixth request receives HTTP 429 and displays the send-failed message.
@@ -333,7 +333,7 @@ Use the local setup above with synthetic values such as `owner@example.invalid`.
 Run the committed migrations against the local development database, then start
 `mise exec -- pnpm dev`. Never use production data for inspection.
 
-1. Open `/sign-in`, request a link for the configured synthetic allowlisted
+1. Open `/sign-in`, request a link for the configured synthetic owner
    address, and follow its message in the local Mailpit inbox. Budget
    has the shared top bar, including Sign out.
 2. Choose **Settings**. `/settings` also redirects to `/settings/categories`.
@@ -372,7 +372,7 @@ requires the budgeting migration; the production procedure is in
 
 ## Inspect Cards and Upload with synthetic exports
 
-Use the local setup and synthetic allowlisted address above. Migrate the local
+Use the local setup and synthetic owner address above. Migrate the local
 schema, start `mise exec -- pnpm dev`, and sign in through Mailpit. Never use
 real exports, account data or production services for inspection.
 
@@ -455,7 +455,7 @@ exercise the actual screen's ticks, paging, balance forms and Continue state.
 ## Inspect Categorize and Split
 
 Use the local setup above, start `mise exec -- pnpm dev`, and sign in through
-Mailpit with the synthetic allowlisted address. Use only made-up data and the
+Mailpit with the synthetic owner address. Use only made-up data and the
 loopback services. In Settings, create `Food` with categories `Dining` and
 `Zero`, plus the top-level category `Allowance`, and a card `Example Amex`.
 Save this synthetic CSV outside the repository:

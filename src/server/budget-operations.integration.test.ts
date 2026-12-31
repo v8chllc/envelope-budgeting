@@ -22,7 +22,7 @@ const pool = new Pool({ connectionString: databaseUrl });
 const database = drizzle(pool, { schema });
 const environment = {
   NODE_ENV: "test", DATABASE_URL: databaseUrl, BETTER_AUTH_URL: "http://localhost:3000",
-  BETTER_AUTH_SECRET: "synthetic-settings-secret-at-least-32-characters", AUTH_EMAIL_ALLOWLIST: "owner@example.invalid",
+  BETTER_AUTH_SECRET: "synthetic-settings-secret-at-least-32-characters", OWNER_EMAILS: "owner@example.invalid",
   MAIL_FROM_EMAIL: "login@example.invalid", MAIL_DELIVERY: "mailpit", MAILPIT_SMTP_HOST: "127.0.0.1", MAILPIT_SMTP_PORT: "1025",
 };
 const config = parseServerConfig(environment);
@@ -218,7 +218,7 @@ describe.sequential("authenticated settings operations", () => {
     if (mode === "anonymous") state.headers = new Headers();
     if (mode === "invalid") state.headers = new Headers({ cookie: "better-auth.session_token=invalid" });
     if (mode === "expired") await pool.query('update "session" set expires_at = now() - interval \'1 day\'');
-    if (mode === "removed") state.config = parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "" });
+    if (mode === "removed") state.config = parseServerConfig({ ...environment, OWNER_EMAILS: "" });
     for (const operation of [
       () => getBudgetTree(), () => getCards(),
       () => ledger.getAccounts(), () => ledger.getTags(), () => ledger.getCategoryTags(), () => ledger.getCardDefaults(card.id),

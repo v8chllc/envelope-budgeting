@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { googleSignInAvailable, isAllowedEmail, parseServerConfig } from "./config";
+import { googleSignInAvailable, isOwnerEmail, parseServerConfig } from "./config";
 
 const local = {
   NODE_ENV: "test", DATABASE_URL: "postgresql://local:local@127.0.0.1:54330/envelope_budgeting_test",
@@ -10,16 +10,19 @@ const production = { ...local, NODE_ENV: "production", BETTER_AUTH_URL: "https:/
 
 describe("fail-closed server configuration", () => {
   it.each([undefined, "", "   "])("admits nobody with allowlist %j", (value) => {
-    expect(isAllowedEmail(parseServerConfig({ ...local, AUTH_EMAIL_ALLOWLIST: value }), "owner@example.invalid")).toBe(false);
+    expect(isOwnerEmail(parseServerConfig({ ...local, OWNER_EMAILS: value }), "owner@example.invalid")).toBe(false);
+  });
+  it("does not read the superseded environment setting", () => {
+    expect(isOwnerEmail(parseServerConfig({ ...local, AUTH_EMAIL_ALLOWLIST: "owner@example.invalid" }), "owner@example.invalid")).toBe(false);
   });
   it("normalizes exact addresses and rejects every wildcard or malformed entry", () => {
-    const config = parseServerConfig({ ...local, AUTH_EMAIL_ALLOWLIST: " Owner@Example.Invalid , second@example.com " });
-    expect(isAllowedEmail(config, "OWNER@example.invalid")).toBe(true);
-    expect(isAllowedEmail(config, "second@example.com")).toBe(true);
-    expect(isAllowedEmail(config, "other@example.invalid")).toBe(false);
-    expect(isAllowedEmail(config, "not an address")).toBe(false);
+    const config = parseServerConfig({ ...local, OWNER_EMAILS: " Owner@Example.Invalid , second@example.com " });
+    expect(isOwnerEmail(config, "OWNER@example.invalid")).toBe(true);
+    expect(isOwnerEmail(config, "second@example.com")).toBe(true);
+    expect(isOwnerEmail(config, "other@example.invalid")).toBe(false);
+    expect(isOwnerEmail(config, "not an address")).toBe(false);
     for (const entry of ["*", "*,owner@example.invalid", "invalid", "owner@example.invalid,", "owner@example.invalid,invalid"]) {
-      expect(() => parseServerConfig({ ...local, AUTH_EMAIL_ALLOWLIST: entry })).toThrow(/^Invalid server configuration$/);
+      expect(() => parseServerConfig({ ...local, OWNER_EMAILS: entry })).toThrow(/^Invalid server configuration$/);
     }
   });
   it("requires a sufficiently long non-placeholder secret", () => {
@@ -49,7 +52,7 @@ describe("fail-closed server configuration", () => {
     expect(() => parseServerConfig({ ...local, BETTER_AUTH_URL: value })).toThrow(/^Invalid server configuration$/);
   });
   it("never includes rejected values in configuration errors", () => {
-    for (const change of [{ DATABASE_URL: "private-database-marker" }, { BETTER_AUTH_URL: "private-app-marker" }, { MAIL_FROM_EMAIL: "private-sender-marker" }, { BETTER_AUTH_SECRET: "private-secret-marker" }, { AUTH_EMAIL_ALLOWLIST: "private-address-marker" }, { BETTER_AUTH_URL: "http://user:private@localhost:3000/path" }]) {
+    for (const change of [{ DATABASE_URL: "private-database-marker" }, { BETTER_AUTH_URL: "private-app-marker" }, { MAIL_FROM_EMAIL: "private-sender-marker" }, { BETTER_AUTH_SECRET: "private-secret-marker" }, { OWNER_EMAILS: "private-address-marker" }, { BETTER_AUTH_URL: "http://user:private@localhost:3000/path" }]) {
       expect(() => parseServerConfig({ ...local, ...change })).toThrow(/^Invalid server configuration$/);
     }
   });
