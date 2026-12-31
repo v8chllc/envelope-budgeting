@@ -113,7 +113,9 @@ it("adds fills to a populated prior deployment without changing its ledger or br
   const tables = ["envelope", "budget_account", "ledger_transaction", "transaction_line", "change_log"];
   const before = await Promise.all(tables.map(async (table) => (await pool.query(`select * from ${table}`)).rows));
   await migrate(db, config);
-  expect(await Promise.all(tables.map(async (table) => (await pool.query(`select * from ${table}`)).rows))).toEqual(before);
+  expect(await Promise.all(tables.map(async (table) => (await pool.query(`select * from ${table}`)).rows))).toEqual(
+    before.map((rows, index) => tables[index] === "budget_account" ? rows.map(row => ({ ...row, minimum_balance_cents: null })) : rows),
+  );
   for (const table of ["fill", "fill_line", "budget_setting"]) {
     expect((await pool.query(`select count(*)::int as count from ${table}`)).rows).toEqual([{ count: 0 }]);
   }
@@ -150,4 +152,26 @@ it("widens the audit constraint on a populated preceding schema and preserves ol
   expect((await pool.query("select count(*)::int as count from change_log")).rows).toEqual([{ count: 5 }]);
   await expect(pool.query("delete from change_log")).rejects.toThrow("append-only");
   await expect(pool.query("update change_log set actor_id = 'another'")).rejects.toThrow("append-only");
+});
+
+
+it("adds a nullable minimum to existing accounts while preserving legacy account writes", async () => {
+  await resetSchema();
+  await new PgDialect().migrate(migrations.slice(0, 15), db._.session as unknown as Parameters<PgDialect["migrate"]>[1], config);
+  await pool.query(`
+    insert into "user" (id, name, email) values ('owner','Example','owner@example.invalid');
+    insert into budget_account (id, user_id, name, kind) values ('bank','owner','Checking','checking');
+  `);
+  const before = (await pool.query("select * from budget_account")).rows;
+  await migrate(db, config);
+  expect((await pool.query("select * from budget_account")).rows).toEqual(before.map(row => ({ ...row, minimum_balance_cents: null })));
+  await pool.query(`
+    update budget_account set minimum_balance_cents = 1000 where id = 'bank';
+    update budget_account set name = 'Renamed' where id = 'bank';
+    insert into budget_account (id, user_id, name, kind) values ('cash','owner','Cash','cash');
+  `);
+  expect((await pool.query("select id, name, minimum_balance_cents from budget_account order by id")).rows).toEqual([
+    { id: "bank", name: "Renamed", minimum_balance_cents: "1000" },
+    { id: "cash", name: "Cash", minimum_balance_cents: null },
+  ]);
 });

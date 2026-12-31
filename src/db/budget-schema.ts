@@ -72,6 +72,7 @@ export const budgetAccount = pgTable("budget_account", {
   name: text("name").notNull(),
   kind: text("kind", { enum: ["checking", "savings", "cash"] }).notNull(),
   tagId: text("tag_id").references(() => tag.id, { onDelete: "restrict" }),
+  minimumBalanceCents: bigint("minimum_balance_cents", { mode: "number" }),
 }, (table) => [
   uniqueIndex("budget_account_name_unique").on(table.userId, sql`budget_case_fold(${table.name}) collate "C"`),
   check("budget_account_name_valid", sql`length(btrim(${table.name})) > 0 and length(${table.name}) <= 100`),

@@ -13,6 +13,7 @@ export type AccountInput = {
   name: string;
   kind: typeof budgetAccount.$inferInsert.kind;
   tagId?: string | null;
+  minimumBalanceCents?: number | null;
 };
 export type TagInput = { name: string };
 export type CardDefaults = { accountId: string | null; tagId: string | null };
@@ -77,7 +78,13 @@ async function writeAccount(userId: string, actor: LedgerActor, input: AccountIn
     if (id !== undefined && !before) return null;
     const tagId = input.tagId === undefined ? before?.tagId ?? null : input.tagId;
     if (tagId !== null && !await findTag(tx, userId, tagId)) return null;
-    const values = { name: name.name, kind: input.kind, tagId };
+    const minimumBalanceCents = input.minimumBalanceCents === undefined
+      ? before?.minimumBalanceCents ?? null
+      : input.minimumBalanceCents;
+    if (minimumBalanceCents !== null && (!Number.isSafeInteger(minimumBalanceCents) || minimumBalanceCents <= 0)) {
+      return { error: "Enter a positive minimum balance in whole cents." };
+    }
+    const values = { name: name.name, kind: input.kind, tagId, minimumBalanceCents };
     const [after] = before
       ? await tx.update(budgetAccount).set(values).where(eq(budgetAccount.id, before.id)).returning()
       : await tx.insert(budgetAccount).values({ id: randomUUID(), userId, ...values }).returning();
@@ -625,7 +632,13 @@ export async function getClearedAccountBalance(userId: string, accountId: string
 }
 
 export async function readBalanceDetails(tx: LedgerWriteTransaction, userId: string) {
-  const accounts = (await tx.select().from(budgetAccount).where(eq(budgetAccount.userId, userId))).sort(compareNames);
+  const accounts = (await tx.select({
+    id: budgetAccount.id,
+    userId: budgetAccount.userId,
+    name: budgetAccount.name,
+    kind: budgetAccount.kind,
+    tagId: budgetAccount.tagId,
+  }).from(budgetAccount).where(eq(budgetAccount.userId, userId))).sort(compareNames);
   const tags = (await tx.select().from(tag).where(eq(tag.userId, userId))).sort((a, b) =>
     compareNames(a, b) || a.name.localeCompare(b.name, "en-US", { sensitivity: "variant" }) ||
     (a.id < b.id ? -1 : a.id === b.id ? 0 : 1),

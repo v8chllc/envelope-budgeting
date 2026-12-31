@@ -322,6 +322,30 @@ it("enters, edits and deletes transactions, transfers and adjustments through MC
   }
 });
 
+it("supports optional account minimums through MCP and refuses invalid values without saving", async () => {
+  const client = await connect(await requiredKey("a"));
+  try {
+    expect(await data(client, "add_account", { name: "Example minimum", kind: "cash", minimumBalanceCents: 2500 })).toEqual({ ok: true });
+    const account = (await ledger.getAccounts("a")).find((row) => row.name === "Example minimum")!;
+    const saved = async () => {
+      expect(await data(client, "get_accounts")).toContainEqual(expect.objectContaining({ id: account.id, minimumBalanceCents: 2500 }));
+    };
+    await saved();
+    expect(await data(client, "edit_account", { id: account.id, name: account.name, kind: account.kind })).toEqual({ ok: true });
+    await saved();
+    const before = await ledger.getAccounts("a");
+    await refused(client, "add_account", { name: "Invalid", kind: "cash", minimumBalanceCents: 0 }, "Enter a positive minimum balance in whole cents.");
+    await refused(client, "edit_account", { id: account.id, name: "Invalid edit", kind: "cash", minimumBalanceCents: 1.5 }, "Enter a positive minimum balance in whole cents.");
+    expect(await ledger.getAccounts("a")).toEqual(before);
+    expect(await data(client, "edit_account", { id: account.id, name: account.name, kind: account.kind, minimumBalanceCents: 3000 })).toEqual({ ok: true });
+    expect(await data(client, "get_accounts")).toContainEqual(expect.objectContaining({ id: account.id, minimumBalanceCents: 3000 }));
+    expect(await data(client, "edit_account", { id: account.id, name: account.name, kind: account.kind, minimumBalanceCents: null })).toEqual({ ok: true });
+    expect(await data(client, "get_accounts")).toContainEqual(expect.objectContaining({ id: account.id, minimumBalanceCents: null }));
+  } finally {
+    await client.close();
+  }
+});
+
 it("sets up accounts, tags, assignments and card defaults through MCP with owner checks", async () => {
   await database.insert(schema.card).values([
     { id: "card-a", name: "Example A", format: "amex", userId: "a" },
