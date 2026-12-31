@@ -375,7 +375,8 @@ requires the budgeting migration; the production procedure is in
 Sign in as a configured owner, then open **Settings › Users**. Every person
 has a separate budget. Owners can invite an address, send the invitation again
 or cancel it before the person signs in. The invitation links to the sign-in
-page; the recipient requests their own email link and completes the existing
+page; the recipient signs in with Google or an email link using the invited
+address and completes the existing
 MCP key onboarding. A new person starts with an empty budget.
 
 An active person's access can be turned off after confirmation. This ends
