@@ -7,12 +7,14 @@ import { protectedChange } from "@/server/ledger-operations-db";
 import { TopBar } from "../top-bar";
 import { TransactionsView } from "./transactions-view";
 
-export default async function TransactionsPage() {
+export default async function TransactionsPage({ searchParams }: { searchParams?: Promise<{ account?: string | string[] }> } = {}) {
   await getPageAccess();
   const [accounts, tags, transactions, batches, tree, changes] = await Promise.all([
     getAccounts(), getTags(), getTransactions(), getBatches(), getBudgetTree(), getChangeLog(),
   ]);
   if (!accounts || !tags || !transactions || !batches || !tree || !changes) redirect("/sign-in");
+  const requestedAccount = (await searchParams)?.account;
+  const initialAccount = typeof requestedAccount === "string" && accounts.some(account => account.id === requestedAccount) ? requestedAccount : "";
   const categories = tree.envelopes.map((category) => ({ id: category.id, path: envelopePath(category, tree.folders) }));
   const recorded: Record<string, Date> = {};
   const batchEdits: Record<string, { id: string; payee: string; date: string; at: Date }> = {};
@@ -27,5 +29,5 @@ export default async function TransactionsPage() {
       batchEdits[change.batchId] = { id: change.entityId, payee: current.payee, date: current.date, at: change.at };
     }
   }
-  return <><TopBar transactions /><TransactionsView accounts={accounts} tags={tags} transactions={transactions} batches={batches} categories={categories} recorded={recorded} batchEdits={batchEdits} /></>;
+  return <><TopBar transactions /><TransactionsView key={initialAccount} initialAccount={initialAccount} accounts={accounts} tags={tags} transactions={transactions} batches={batches} categories={categories} recorded={recorded} batchEdits={batchEdits} /></>;
 }

@@ -643,6 +643,15 @@ it("preserves named duplicate account and tag results", async () => {
   await unchanged(() => ledger.addTag("a", { name: tag.name.toUpperCase() }), { error: "A tag with that name already exists." });
 });
 
+it("refuses empty and duplicate account names on add and edit without saving or logging", async () => {
+  const { account } = await seed();
+  expect(await ledger.addAccount("a", { name: "Cash", kind: "cash" })).toEqual({ ok: true });
+  await unchanged(() => ledger.addAccount("a", { name: " ", kind: "cash" }), { error: "Enter a name." });
+  await unchanged(() => ledger.editAccount("a", account.id, { name: " ", kind: "cash" }), { error: "Enter a name." });
+  await unchanged(() => ledger.addAccount("a", { name: "CASH", kind: "checking" }), { error: "An account with that name already exists." });
+  await unchanged(() => ledger.editAccount("a", account.id, { name: "CASH", kind: "checking" }), { error: "An account with that name already exists." });
+});
+
 it("previews mixed import rows without ledger or log writes, saves normalized rows once, and logs the MCP actor", async () => {
   const { account } = await seed();
   const actor = { kind: "mcp", id: "example-key-id" } as const;

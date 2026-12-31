@@ -85,11 +85,25 @@ confirmed run ID to still be current. A stale or failed reset reports an error.
 
 ## Accounts, tags and ledger
 
-A `budget_account` has a name, a kind (checking, savings or cash), and at most
-one tag. It is separate from the authentication `account` table. Accounts have
+A `budget_account` has a name, a kind (checking, savings or cash), at most
+one tag, and an optional `minimum_balance_cents` value. The minimum is a
+positive whole-cent amount when set. Existing accounts start with no minimum. It is separate from the authentication `account` table. Accounts have
 no stored balance. A starting balance is an adjustment transaction. An account
 cannot be deleted while it is referenced by either side of a ledger
 transaction or by a card's default paying account.
+
+Accounts shows each account's recorded balance, cleared balance, type, tag
+and minimum, and the sum of all account balances. A balance below its minimum
+shows the exact shortfall. Pending transactions count toward this comparison.
+The minimum has no effect on balances, Available, envelopes, targets or fills.
+Selecting an account opens Transactions with its account filter selected;
+the filter includes either side of a transfer and may be changed or cleared.
+Opening Transactions directly starts with all accounts.
+
+Settings › Accounts adds, edits and deletes accounts using the same account
+operations as MCP. The minimum can be set or cleared and a deletion requires
+confirmation. A refused save or deletion leaves the account data unchanged
+and preserves the form input with the reason.
 
 Tags may be assigned to accounts and transactions, and multiple tags may be
 linked to a category through `category_tag`. A card may also hold a default
@@ -408,8 +422,8 @@ existing default rules.
 
 | Tool | Inputs |
 | --- | --- |
-| `add_account` | `name`, `kind` (`checking`, `savings`, or `cash`), optional `tagId` (ID or null). |
-| `edit_account` | `id`, `name`, `kind`, optional `tagId`. |
+| `add_account` | `name`, `kind` (`checking`, `savings`, or `cash`), optional `tagId` (ID or null) and `minimumBalanceCents` (positive safe whole cents or null). |
+| `edit_account` | `id`, `name`, `kind`, optional `tagId` and `minimumBalanceCents`. Omission preserves the saved minimum; null clears it. |
 | `delete_account` | `id` of an unused account. |
 | `add_tag` | `name`. |
 | `edit_tag` | `id`, `name`. |
@@ -427,7 +441,8 @@ and undo operations return `{ "ok": true }`.
 
 - `get_accounts`, `get_categories`, `get_tags`, `get_balances`, and
   `get_batches` return accounts, the category tree, tags, calculated balances
-  and batch records, respectively.
+  and batch records, respectively. `get_accounts` includes each account’s
+  `minimumBalanceCents`, which is null when unset.
 - `get_transactions` returns complete transactions; optional `accountId`
   matches either transfer account, `from` and `to` are inclusive calendar
   dates, `categoryId` matches any line and `tagId` matches the transaction.
