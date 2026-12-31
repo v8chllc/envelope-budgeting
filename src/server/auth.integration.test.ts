@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { format } from "node:util";
 import { betterAuth } from "better-auth";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -175,7 +176,7 @@ describe.sequential("real Better Auth handler with captured delivery", () => {
     await pool.query(`CREATE FUNCTION test_quota_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'private-quota-marker'; END $$`);
     await pool.query(`CREATE TRIGGER test_quota_failure BEFORE INSERT ON rate_limit FOR EACH ROW EXECUTE FUNCTION test_quota_failure()`);
     const logged: string[] = [];
-    const spies = ["error", "warn", "log", "info", "debug"].map((key) => vi.spyOn(console, key as "error").mockImplementation((...values) => { logged.push(values.join(" ")); }));
+    const spies = ["error", "warn", "log", "info", "debug"].map((key) => vi.spyOn(console, key as "error").mockImplementation((...values) => { logged.push(format(...values)); }));
     try {
       const auth = betterAuth(createAuthOptions(config, database, async () => {}));
       const response = await auth.handler(request("owner@example.invalid", "192.0.2.90"));
@@ -197,7 +198,7 @@ describe.sequential("real Better Auth handler with captured delivery", () => {
     await pool.query(`CREATE FUNCTION test_verification_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'private-write-marker'; END $$`);
     await pool.query(`CREATE TRIGGER test_verification_failure BEFORE INSERT ON verification FOR EACH ROW EXECUTE FUNCTION test_verification_failure()`);
     const logged: string[] = [];
-    const spies = ["error", "warn", "log", "info", "debug"].map((key) => vi.spyOn(console, key as "error").mockImplementation((...values) => { logged.push(values.join(" ")); }));
+    const spies = ["error", "warn", "log", "info", "debug"].map((key) => vi.spyOn(console, key as "error").mockImplementation((...values) => { logged.push(format(...values)); }));
     try {
       const auth = betterAuth(createAuthOptions(config, database, async () => {}));
       const response = await auth.handler(request("owner@example.invalid", "192.0.2.50"));
@@ -232,7 +233,7 @@ describe.sequential("real Better Auth handler with captured delivery", () => {
     const logged: string[] = [];
     const failureLogger = vi.fn((failure: unknown) => { logged.push(JSON.stringify(failure)); });
     const auth = betterAuth(createAuthOptions(config, database, async (email, url) => { links.push(url); throw new Error(`provider detail: ${email} ${url}`); }, failureLogger));
-    const spies = ["error", "warn", "log", "info", "debug"].map((key) => vi.spyOn(console, key as "error").mockImplementation((...values) => { logged.push(values.join(" ")); }));
+    const spies = ["error", "warn", "log", "info", "debug"].map((key) => vi.spyOn(console, key as "error").mockImplementation((...values) => { logged.push(format(...values)); }));
     let response: Response;
     try { response = await auth.handler(request("owner@example.invalid", "192.0.2.40")); } finally { for (const spy of spies) spy.mockRestore(); }
     expect(response.status).toBeGreaterThanOrEqual(400);
@@ -283,7 +284,7 @@ async function googleCallback(auth: { handler: (request: Request) => Promise<Res
       id_token: token, expires_in: 3600, scope: "openid email profile", token_type: "Bearer" });
   });
   const logged: string[] = [];
-  const spies = ["error", "warn", "log", "info", "debug"].map((key) => vi.spyOn(console, key as "error").mockImplementation((...values) => { logged.push(values.join(" ")); }));
+  const spies = ["error", "warn", "log", "info", "debug"].map((key) => vi.spyOn(console, key as "error").mockImplementation((...values) => { logged.push(format(...values)); }));
   vi.mocked(fetch).mockImplementation(transport);
   try {
     const response = await auth.handler(new Request(url, { headers: { cookie: cookieHeader(started) } }));
@@ -390,13 +391,22 @@ describe.sequential("Google authorization-code sign-in", () => {
     const auth = betterAuth(createAuthOptions(parseServerConfig({ ...environment, ...googleSettings, ...missing }), database, async () => {}));
     expect((await auth.handler(googleStart())).status).toBeGreaterThanOrEqual(400);
   });
-  it.each(["/link-social", "/get-access-token", "/refresh-token", "/account-info", "/unlink-account"])("does not expose provider management at %s", async (path) => {
-    const auth = betterAuth(createAuthOptions(googleConfig, database, async () => {}));
-    const response = await auth.handler(new Request(googleOrigin + "/api/auth" + path, {
-      method: "POST", headers: { "content-type": "application/json", origin: googleOrigin },
-      body: JSON.stringify({ provider: "google" }),
-    }));
-    expect(response.status).toBe(404);
+  it.each([
+    ["/link-social", "POST", { provider: "google" }],
+    ["/get-access-token", "POST", { accountId: "synthetic-account" }],
+    ["/refresh-token", "POST", { accountId: "synthetic-account" }],
+    ["/account-info?accountId=synthetic-account", "GET", undefined],
+    ["/unlink-account", "POST", { accountId: "synthetic-account" }],
+  ] as const)("does not expose provider management at %s (%s)", async (path, method, body) => {
+    const options = createAuthOptions(googleConfig, database, async () => {});
+    const auth = betterAuth(options);
+    const enabled = betterAuth({ ...options, disabledPaths: [] });
+    const managementRequest = () => new Request(googleOrigin + "/api/auth" + path, {
+      method, headers: { "content-type": "application/json", origin: googleOrigin },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    expect((await enabled.handler(managementRequest())).status).not.toBe(404);
+    expect((await auth.handler(managementRequest())).status).toBe(404);
   });
   it.each([{ scopes: ["https://www.googleapis.com/auth/drive"] }, { additionalParams: { prompt: "none" } },
     { requestSignUp: true }, { idToken: { token: "synthetic" } }])("refuses alternate Google start arguments %j", async (extra) => {
