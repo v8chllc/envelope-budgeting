@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 
 import { accessAuthAdapter } from "./access-auth-adapter";
@@ -52,7 +53,11 @@ export function createAuthOptions(
   deliver: (email: string, url: string) => Promise<void>,
   logFailure?: FailureLogger,
 ) {
-  const access = (email: string) => getEmailAccess(config, database, email);
+  // Provisioning hooks must read through the active transaction, even when
+  // every connection in the pool is already in use by concurrent callbacks.
+  const transaction = new AsyncLocalStorage<NodePgDatabase<typeof schema>>();
+  const currentDatabase = () => transaction.getStore() ?? database;
+  const access = (email: string) => getEmailAccess(config, currentDatabase(), email);
   async function requireSignInAccess(email: string, token: unknown) {
     const grant = await access(email);
     if (!grant || (!grant.owner && (typeof token !== "string" || token.split(".")[0] !== grant.generation))) {
@@ -68,7 +73,7 @@ export function createAuthOptions(
     if (!grant) return denied;
     if (source.action === "create-user") return grant.owner ? denied : undefined;
     if (!user.id) return denied;
-    const [existing] = await database.select({ email: schema.user.email }).from(schema.user).where(eq(schema.user.id, user.id));
+    const [existing] = await currentDatabase().select({ email: schema.user.email }).from(schema.user).where(eq(schema.user.id, user.id));
     if (!existing || existing.email !== user.email) return denied;
   };
   // Every Google account write in the authorization-code flow carries its provider ID.
@@ -82,7 +87,7 @@ export function createAuthOptions(
   return {
     baseURL: new URL(config.BETTER_AUTH_URL).origin,
     secret: config.BETTER_AUTH_SECRET,
-    database: accessAuthAdapter(config, database),
+    database: accessAuthAdapter(config, database, transaction),
     telemetry: { enabled: false },
     logger: { disabled: true },
     socialProviders: googleSignInAvailable(config) ? {
@@ -137,7 +142,7 @@ export function createAuthOptions(
       session: {
         create: {
           before: async (session: { userId: string }, context: { query?: Record<string, unknown>; path?: string; params?: Record<string, unknown> } | null) => {
-            const [user] = await database.select({ email: schema.user.email }).from(schema.user).where(eq(schema.user.id, session.userId));
+            const [user] = await currentDatabase().select({ email: schema.user.email }).from(schema.user).where(eq(schema.user.id, session.userId));
             if (!user) {
               throw new APIError("FORBIDDEN", { message: "Unable to complete sign-in" });
             }

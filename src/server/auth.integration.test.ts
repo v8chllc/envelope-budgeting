@@ -10,6 +10,10 @@ import * as schema from "../db/schema";
 import { createAuthOptions } from "./auth-options";
 import { parseServerConfig } from "./config";
 import { canUseSession, getEmailAccess, lockEmailAccess } from "./user-access";
+import { changeUserAccess } from "./user-management-db";
+
+vi.mock("server-only", () => ({}));
+vi.mock("./database", () => ({ getDatabase: () => database }));
 
 const databaseUrl = localTestDatabaseUrl(process.env.TEST_DATABASE_URL);
 const pool = new Pool({ connectionString: databaseUrl });
@@ -489,6 +493,37 @@ describe.sequential("Google authorization-code sign-in", () => {
     expect(cookieHeader(response)).not.toContain("session_token");
     expect(await database.select().from(schema.user)).toHaveLength(0);
     expect(await database.select().from(schema.session)).toHaveLength(0);
+  });
+  it("rolls back Google user creation when the account write fails and leaves the invitation cancellable", async () => {
+    const email = "invitee@example.invalid";
+    expect(await changeUserAccess(googleConfig, email, "invite")).toEqual({ ok: true });
+    // A single-connection pool also ensures the hooks do not borrow another
+    // connection while Better Auth holds the provisioning transaction open.
+    const singlePool = new Pool({ connectionString: databaseUrl, max: 1, connectionTimeoutMillis: 1000 });
+    let attempted = false;
+    let response: Response;
+    try {
+      const options = createAuthOptions(googleConfig, drizzle(singlePool, { schema }), async () => {});
+      const before = options.databaseHooks.account.create.before;
+      options.databaseHooks.account.create.before = async (account) => {
+        const result = await before(account);
+        if (!result) throw new Error("Expected Google account hook");
+        attempted = true;
+        // A nonexistent user ID forces the account insert to fail its foreign key.
+        return { data: { ...result.data, userId: "synthetic-missing-user" } };
+      };
+      response = await googleCallback(betterAuth(options), { ...ownerClaims, email });
+    } finally {
+      await singlePool.end();
+    }
+    expect(attempted).toBe(true);
+    expect(response.headers.get("location")).toContain("/sign-in?error=");
+    expect(cookieHeader(response)).not.toContain("session_token");
+    expect(await database.select().from(schema.user)).toHaveLength(0);
+    expect(await database.select().from(schema.account)).toHaveLength(0);
+    expect(await database.select().from(schema.session)).toHaveLength(0);
+    expect(await changeUserAccess(googleConfig, email, "cancel")).toEqual({ ok: true });
+    expect(await getEmailAccess(googleConfig, database, email)).toBeNull();
   });
   it("refuses Google user creation when cancellation wins the locked recheck", async () => {
     const email = "invitee@example.invalid";
