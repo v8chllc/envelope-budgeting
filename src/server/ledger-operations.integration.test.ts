@@ -66,6 +66,23 @@ it("creates all account kinds, renames, sets and clears tags, and deletes unused
   expect(logs).toContainEqual(expect.objectContaining({ before: account, after: { ...account, name: "New savings" } }));
 });
 
+it("stores optional account minimums and rejects invalid values without changing the ledger", async () => {
+  const { account } = await seed();
+  expect(account.minimumBalanceCents).toBeNull();
+  const invalid = { error: "Enter a positive minimum balance in whole cents." };
+  for (const minimumBalanceCents of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    await unchanged(() => ledger.addAccount("a", { name: "Invalid minimum", kind: "cash", minimumBalanceCents }), invalid);
+    await unchanged(() => ledger.editAccount("a", account.id, { name: "Renamed", kind: "cash", minimumBalanceCents }), invalid);
+  }
+  expect(await ledger.addAccount("a", { name: "Cash", kind: "cash", minimumBalanceCents: 1000 })).toEqual({ ok: true });
+  expect(await ledger.getAccounts("a")).toContainEqual(expect.objectContaining({ name: "Cash", minimumBalanceCents: 1000 }));
+  expect(await ledger.editAccount("a", account.id, { name: account.name, kind: account.kind, minimumBalanceCents: 5000 })).toEqual({ ok: true });
+  expect(await ledger.editAccount("a", account.id, { name: "Example savings", kind: account.kind })).toEqual({ ok: true });
+  expect(await ledger.getAccounts("a")).toContainEqual(expect.objectContaining({ id: account.id, minimumBalanceCents: 5000 }));
+  expect(await ledger.editAccount("a", account.id, { name: account.name, kind: account.kind, minimumBalanceCents: null })).toEqual({ ok: true });
+  expect(await ledger.getAccounts("a")).toContainEqual(expect.objectContaining({ id: account.id, minimumBalanceCents: null }));
+});
+
 it("refuses deletion of default-paying and transfer accounts without making changes", async () => {
   const { account } = await seed();
   await ledger.setCardDefaults("a", "card", { accountId: account.id, tagId: null });

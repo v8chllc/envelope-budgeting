@@ -15,6 +15,7 @@ const account = z.strictObject({
   name: z.string(),
   kind: z.string().describe("Supported values: checking, savings, cash."),
   tagId: id.nullable().optional(),
+  minimumBalanceCents: z.number().nullable().optional().describe("Positive whole cents. Omit to keep the saved minimum on edit; null clears it."),
 });
 const tag = z.strictObject({ name: z.string() });
 const folder = z.strictObject({ name: z.string(), parentFolderId: id.nullable() });

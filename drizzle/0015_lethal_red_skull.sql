@@ -1,0 +1,1 @@
+ALTER TABLE "budget_account" ADD COLUMN "minimum_balance_cents" bigint;
