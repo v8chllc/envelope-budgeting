@@ -410,6 +410,44 @@ describe.sequential("Google authorization-code sign-in", () => {
     }));
     await assertRefused();
   });
+  it("requires an invited person to use an email link first and binds Google sessions to current access", async () => {
+    const email = "invitee@example.invalid";
+    const generation = randomUUID();
+    const claims = { ...ownerClaims, sub: "synthetic-invitee", email };
+    await database.insert(schema.userAccess).values({ email, generation });
+    const links: string[] = [];
+    const auth = betterAuth(createAuthOptions(googleConfig, database, async (_email, url) => { links.push(url); }));
+    const firstGoogle = await googleCallback(auth, claims);
+    expect(firstGoogle.headers.get("location")).toContain("/sign-in?error=");
+    expect(await database.select().from(schema.user)).toHaveLength(0);
+
+    expect((await auth.handler(request(email, "192.0.2.102"))).status).toBe(200);
+    const firstLink = await auth.handler(new Request(links[0]));
+    expect(cookieHeader(firstLink)).toContain("session_token");
+    await auth.handler(new Request(googleOrigin + "/api/auth/sign-out", {
+      method: "POST", headers: { cookie: cookieHeader(firstLink), origin: googleOrigin },
+    }));
+    const signedIn = await googleCallback(auth, claims);
+    expect(cookieHeader(signedIn)).toContain("session_token");
+    const [session] = await database.select().from(schema.session);
+    expect(session.accessGeneration).toBe(generation);
+    expect(await canUseSession(googleConfig, database, email, session.accessGeneration)).toBe(true);
+    const [account] = await database.select().from(schema.user);
+    expect(account.lastSignInAt?.getTime()).toBeGreaterThanOrEqual(session.createdAt.getTime());
+
+    await database.update(schema.userAccess).set({ enabled: false, generation: randomUUID() }).where(eq(schema.userAccess.email, email));
+    expect(await canUseSession(googleConfig, database, email, session.accessGeneration)).toBe(false);
+    await database.delete(schema.rateLimit);
+    const refused = await googleCallback(auth, claims);
+    expect(cookieHeader(refused)).not.toContain("session_token");
+    const newGeneration = randomUUID();
+    await database.update(schema.userAccess).set({ enabled: true, generation: newGeneration }).where(eq(schema.userAccess.email, email));
+    await database.delete(schema.rateLimit);
+    const restored = await googleCallback(auth, claims);
+    expect(cookieHeader(restored)).toContain("session_token");
+    expect(await canUseSession(googleConfig, database, email, session.accessGeneration)).toBe(false);
+    expect(await database.select().from(schema.session)).toEqual(expect.arrayContaining([expect.objectContaining({ accessGeneration: newGeneration })]));
+  });
   it("refuses a verified email when no owner exists and does not create a user", async () => {
     const auth = betterAuth(createAuthOptions(googleConfig, database, async () => {}));
     const response = await googleCallback(auth, ownerClaims);
