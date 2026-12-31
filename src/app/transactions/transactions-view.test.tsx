@@ -224,3 +224,62 @@ it("names an edited member in an undo refusal even when that member was deleted"
   );
   expect(container.querySelector("tbody")?.textContent).not.toContain("Edited");
 });
+
+it("expands every split line in order with signed amounts and collapses without opening the editor", async () => {
+  const split: Transaction = {
+    ...transaction, id: "split", payee: "Example Split", amountCents: -1250,
+    lines: [
+      { transactionId: "split", position: 0, envelopeId: "groceries", amountCents: -1500 },
+      { transactionId: "split", position: 1, envelopeId: null, amountCents: 500 },
+      { transactionId: "split", position: 2, envelopeId: "supplies", amountCents: -250 },
+    ],
+  };
+  await act(async () => root.render(<TransactionsView {...props}
+    categories={[...props.categories, { id: "supplies", path: "Supplies" }]}
+    transactions={[split, ...props.transactions]} />));
+  const rows = () => [...container.querySelectorAll("tbody tr")];
+  const row = rows().find((item) => item.querySelector("th")?.textContent === "Example Split")!;
+  const cell = row.querySelectorAll("td")[3];
+  const originalOrder = rows().map((item) => item.querySelector("th")?.textContent);
+  expect(cell.textContent).toBe("Food › Groceries −$15.00and 2 more lines");
+  expect(container.querySelectorAll("button[aria-expanded]")).toHaveLength(1);
+  expect(button("and 2 more lines", row).getAttribute("aria-expanded")).toBe("false");
+  await click(button("and 2 more lines", row));
+  expect(cell.textContent).toBe("Food › Groceries −$15.00Available $5.00Supplies −$2.50Hide lines");
+  expect(button("Hide lines", row).getAttribute("aria-expanded")).toBe("true");
+  expect(container.querySelector('form[aria-label="Edit transaction"]')).toBeNull();
+  expect(rows().map((item) => item.querySelector("th")?.textContent)).toEqual(originalOrder);
+  await click(button("Hide lines", row));
+  expect(cell.textContent).toBe("Food › Groceries −$15.00and 2 more lines");
+  expect(button("and 2 more lines", row).getAttribute("aria-expanded")).toBe("false");
+});
+
+it("tracks disclosures by transaction across filters and resets them on remount", async () => {
+  const split: Transaction = {
+    ...transaction, id: "split", payee: "First Split",
+    lines: [
+      { transactionId: "split", position: 0, envelopeId: "groceries", amountCents: -100 },
+      { transactionId: "split", position: 1, envelopeId: null, amountCents: -200 },
+      { transactionId: "split", position: 2, envelopeId: "groceries", amountCents: -950 },
+    ],
+  };
+  const second: Transaction = { ...split, id: "second", payee: "Second Split", accountId: "savings",
+    lines: split.lines.map((line) => ({ ...line, transactionId: "second" })) };
+  const twoLines: Transaction = { ...split, id: "two", payee: "Two Lines", amountCents: -300, lines: split.lines.slice(0, 2).map((line) => ({ ...line, transactionId: "two" })) };
+  const viewProps = { ...props, transactions: [split, second, twoLines] };
+  await act(async () => root.render(<TransactionsView {...viewProps} />));
+  const row = (name: string) => [...container.querySelectorAll("tbody tr")].find((item) => item.querySelector("th")?.textContent === name)!;
+  expect(row("Two Lines").textContent).toContain("Food › Groceries $1.00Available $2.00");
+  expect(row("Two Lines").querySelector("button[aria-expanded]")).toBeNull();
+  await click(button("and 2 more lines", row("First Split")));
+  expect(row("First Split").textContent).toContain("Food › Groceries $1.00Available $2.00Food › Groceries $9.50");
+  expect(button("and 2 more lines", row("Second Split")).getAttribute("aria-expanded")).toBe("false");
+  await change(container.querySelector("select")!, "savings");
+  expect(row("First Split")).toBeUndefined();
+  await change(container.querySelector("select")!, "");
+  expect(button("Hide lines", row("First Split")).getAttribute("aria-expanded")).toBe("true");
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  await act(async () => root.render(<TransactionsView {...viewProps} />));
+  expect(button("and 2 more lines", row("First Split")).getAttribute("aria-expanded")).toBe("false");
+});
