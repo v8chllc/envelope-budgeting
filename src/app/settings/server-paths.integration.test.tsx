@@ -114,7 +114,7 @@ describe.sequential("Settings exported page paths", () => {
     expect(home).not.toContain("Signed in as");
     expect(home.match(/>Sign out<\/button>/g)).toHaveLength(1);
     state.headers = new Headers();
-    const signInHtml = renderToStaticMarkup(await SignInPage());
+    const signInHtml = renderToStaticMarkup(await SignInPage({ searchParams: Promise.resolve({}) }));
     expect(signInHtml).not.toContain('aria-label="Main navigation"');
   });
 });

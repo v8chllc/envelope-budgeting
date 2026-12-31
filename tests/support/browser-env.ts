@@ -25,6 +25,8 @@ export function syntheticServerEnv(databaseUrl: string): Record<string, string> 
     MAILPIT_SMTP_HOST: "127.0.0.1",
     MAILPIT_SMTP_PORT: smtpPort,
     RESEND_API_KEY: "",
+    GOOGLE_CLIENT_ID: "synthetic-browser-google-client",
+    GOOGLE_CLIENT_SECRET: "synthetic-browser-google-secret",
     NEXT_TELEMETRY_DISABLED: "1",
   };
 }

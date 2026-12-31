@@ -39,6 +39,19 @@ to five per client IP per 60 seconds using database storage, so the limit is
 shared across instances. The real Better Auth handler implements these rules;
 integration tests exercise it against PostgreSQL with captured delivery.
 
+Google sign-in is optional and available only with both Google client
+credentials. Better Auth uses the authorization-code flow to request the
+account chooser and the identity-only `openid`, `email`, and `profile`
+scopes, without including previously granted scopes. Google sign-up is
+disabled. First sign-in links the provider identity to the existing
+magic-link user by verified email. Both first and returning Google sign-ins
+validate the current provider email against that user and the allowlist.
+Google access, refresh and ID tokens and their expiry timestamps are cleared
+by account-write hooks, and provider token cookies are disabled. Explicit
+account linking, unlinking and provider token-management routes are disabled.
+Google and magic-link callback failures use the sign-in page's generic error
+message; provider details never appear in that message.
+
 A link becomes usable only after delivery succeeds; a delivery failure attempts to delete the pending verification before returning an error. Logs use only
 fixed failure fields and never include an address, URL, token, provider error or
 secret. Better Auth's general logger and Next's development request logging are
