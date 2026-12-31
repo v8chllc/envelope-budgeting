@@ -12,6 +12,20 @@ test.describe.serial("seeded Transactions journeys", () => {
     await expect(page.getByRole("heading", { name: "Transactions", exact: true })).toBeVisible();
     await expect(page.getByText("7 transactions", { exact: true })).toBeVisible();
 
+    const consulting = transaction(page, "Example Consulting");
+    const disclosure = consulting.getByRole("button", { name: "and 4 more lines" });
+    await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    await expect(consulting).not.toContainText("Dining");
+    await disclosure.click();
+    await expect(consulting.getByRole("button", { name: "Hide lines" })).toHaveAttribute("aria-expanded", "true");
+    for (const line of ["Food › Groceries $400.00", "Food › Dining $500.00", "Home › Supplies $150.00", "Travel $100.00", "Available $50.00"]) {
+      await expect(consulting).toContainText(line);
+    }
+    await expect(page.getByRole("form", { name: "Edit transaction" })).toHaveCount(0);
+    await consulting.getByRole("button", { name: "Hide lines" }).click();
+    await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    await expect(consulting).not.toContainText("Dining");
+
     await page.getByRole("combobox", { name: "Account", exact: true }).selectOption({ label: "Business Checking" });
     await expect(transaction(page, "Example Transfer")).toBeVisible();
     await expect(transaction(page, "Example Corner Market")).toHaveCount(0);

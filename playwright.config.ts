@@ -1,7 +1,7 @@
 import { defineConfig, devices } from "@playwright/test";
 import { clearAmbientPgSettings, demoDatabaseUrl } from "./scripts/demo-database";
 import { localTestDatabaseUrl } from "./tests/support/local-test-db";
-import { browserOrigin, syntheticServerEnv } from "./tests/support/browser-env";
+import { browserOrigin, browserPort, syntheticServerEnv } from "./tests/support/browser-env";
 
 const databaseUrl = demoDatabaseUrl(localTestDatabaseUrl(process.env.TEST_DATABASE_URL));
 clearAmbientPgSettings();
@@ -22,7 +22,7 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: "pnpm seed:demo && pnpm dev --hostname 127.0.0.1 --port 3100",
+    command: `pnpm seed:demo && pnpm dev --hostname 127.0.0.1 --port ${browserPort}`,
     url: browserOrigin,
     reuseExistingServer: false,
     timeout: 120_000,

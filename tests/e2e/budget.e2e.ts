@@ -9,6 +9,46 @@ function envelope(page: Page, name: string) {
   return page.getByRole("row").filter({ has: page.getByRole("rowheader", { name, exact: true }) });
 }
 
+test("retains Budget folder disclosures through navigation and reload", async ({ page }) => {
+  await page.goto("/");
+  const food = page.getByRole("button", { name: "Food", exact: true });
+  const home = page.getByRole("button", { name: "Home", exact: true });
+  await expect(food).toHaveAttribute("aria-expanded", "true");
+  await expect(home).toHaveAttribute("aria-expanded", "true");
+  await page.getByRole("button", { name: "Collapse all" }).click();
+  await expect(food).toHaveAttribute("aria-expanded", "false");
+  await expect(home).toHaveAttribute("aria-expanded", "false");
+  await expect(envelope(page, "Food")).toContainText("1 behind");
+  await expect(envelope(page, "Home")).not.toContainText("behind");
+  await expect(envelope(page, "Dining")).toHaveCount(0);
+  await expect(envelope(page, "Groceries")).toHaveCount(0);
+  await expect(envelope(page, "Travel")).toBeVisible();
+
+  await page.getByLabel("Tag", { exact: true }).selectOption({ label: "biz" });
+  await expect(food).toHaveAttribute("aria-expanded", "false");
+  await expect(envelope(page, "Food")).not.toContainText("behind");
+  await page.getByLabel("Tag", { exact: true }).selectOption("");
+  await expect(envelope(page, "Food")).toContainText("1 behind");
+
+  await page.getByRole("link", { name: "Cards", exact: true }).click();
+  await expect(page).toHaveURL(/\/cards$/);
+  await page.getByRole("link", { name: "Budget", exact: true }).click();
+  await expect(food).toHaveAttribute("aria-expanded", "false");
+  await expect(home).toHaveAttribute("aria-expanded", "false");
+  await page.reload();
+  await expect(food).toHaveAttribute("aria-expanded", "false");
+  await expect(home).toHaveAttribute("aria-expanded", "false");
+  await expect(envelope(page, "Groceries")).toHaveCount(0);
+
+  await food.click();
+  await expect(food).toHaveAttribute("aria-expanded", "true");
+  await expect(envelope(page, "Groceries")).toBeVisible();
+  await expect(home).toHaveAttribute("aria-expanded", "false");
+  await page.getByRole("button", { name: "Expand all" }).click();
+  await expect(home).toHaveAttribute("aria-expanded", "true");
+  await expect(envelope(page, "Supplies")).toBeVisible();
+});
+
 test("reads seeded Budget, filters full balances, and reaches negative and empty states", async ({ page }) => {
   const databaseUrl = localTestDatabaseUrl(process.env.TEST_DATABASE_URL);
   const pool = new Pool({ connectionString: databaseUrl });

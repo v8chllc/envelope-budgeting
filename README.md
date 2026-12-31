@@ -136,8 +136,11 @@ The suite replaces the test budget, starts its own development server on
 Setup exercises both seeded-key sign-in and keyless onboarding and replacement.
 The remaining browser journeys use the resulting session, including recording
 Demo Split as a payment, viewing it in Transactions and filling envelopes
-from Example Consulting. Stop any other process on port 3100 before running
-the suite. CI runs the same browser suite beside Postgres and Mailpit.
+from Example Consulting. Ensure the selected application port is free before
+running the suite. When running alongside another checkout, set `E2E_APP_PORT`,
+`E2E_MAILPIT_SMTP_PORT` and `E2E_MAILPIT_HTTP_PORT` to the isolated
+loopback ports, and set `TEST_DATABASE_URL` to the isolated test database.
+CI runs the same browser suite beside Postgres and Mailpit.
 
 ## Connect Claude Code
 
