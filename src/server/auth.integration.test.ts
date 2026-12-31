@@ -3,7 +3,7 @@ import { betterAuth } from "better-auth";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
-import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { localTestDatabaseUrl } from "../../tests/support/local-test-db";
 import * as schema from "../db/schema";
 import { createAuthOptions } from "./auth-options";
@@ -245,5 +245,162 @@ describe.sequential("real Better Auth handler with captured delivery", () => {
     const redemption = await auth.handler(new Request(links[0], { headers: { "x-forwarded-for": "192.0.2.41" } }));
     expect(redemption.headers.has("set-cookie")).toBe(false);
     expect(await database.select().from(schema.user)).toHaveLength(0);
+  });
+});
+
+const googleSettings = { GOOGLE_CLIENT_ID: "synthetic-google-client", GOOGLE_CLIENT_SECRET: "synthetic-google-secret" };
+const googleConfig = parseServerConfig({ ...environment, ...googleSettings, AUTH_EMAIL_ALLOWLIST: "owner@example.invalid" });
+const googleOrigin = "http://localhost:3000";
+function googleStart(extra: Record<string, unknown> = {}) {
+  return new Request(googleOrigin + "/api/auth/sign-in/social", {
+    method: "POST", headers: { "content-type": "application/json", origin: googleOrigin },
+    body: JSON.stringify({ provider: "google", callbackURL: "/", errorCallbackURL: "/sign-in", ...extra }),
+  });
+}
+function cookieHeader(response: Response) {
+  return response.headers.getSetCookie().map((cookie) => cookie.split(";")[0]).join("; ");
+}
+async function googleCallback(auth: { handler: (request: Request) => Promise<Response> }, claims: Record<string, unknown>, cancelled = false, providerFailure = false) {
+  const started = await auth.handler(googleStart());
+  expect(started.status).toBe(200);
+  const authorization = new URL((await started.json()).url);
+  expect(authorization.origin).toBe("https://accounts.google.com");
+  expect(new Set(authorization.searchParams.get("scope")?.split(" "))).toEqual(new Set(["openid", "email", "profile"]));
+  expect(authorization.searchParams.get("prompt")).toBe("select_account");
+  expect(authorization.searchParams.get("include_granted_scopes")).not.toBe("true");
+  expect(authorization.searchParams.get("redirect_uri")).toBe(googleOrigin + "/api/auth/callback/google");
+  const url = new URL(googleOrigin + "/api/auth/callback/google");
+  url.searchParams.set("state", authorization.searchParams.get("state")!);
+  if (cancelled) url.searchParams.set("error", "access_denied");
+  else url.searchParams.set("code", "synthetic-authorization-code");
+  const encodedClaims = Buffer.from(JSON.stringify(claims)).toString("base64url");
+  const token = "eyJhbGciOiJSUzI1NiJ9." + encodedClaims + ".synthetic-signature";
+  const transport = vi.fn(async (input: RequestInfo | URL) => {
+    const target = input instanceof Request ? input.url : String(input);
+    expect(target).toBe("https://oauth2.googleapis.com/token");
+    if (providerFailure) return Response.json({ error: "synthetic-provider-error", error_description: "private-provider-detail" }, { status: 400 });
+    return Response.json({ access_token: "synthetic-google-access", refresh_token: "synthetic-google-refresh",
+      id_token: token, expires_in: 3600, scope: "openid email profile", token_type: "Bearer" });
+  });
+  const logged: string[] = [];
+  const spies = ["error", "warn", "log", "info", "debug"].map((key) => vi.spyOn(console, key as "error").mockImplementation((...values) => { logged.push(values.join(" ")); }));
+  vi.mocked(fetch).mockImplementation(transport);
+  try {
+    const response = await auth.handler(new Request(url, { headers: { cookie: cookieHeader(started) } }));
+    expect(transport).toHaveBeenCalledTimes(cancelled ? 0 : 1);
+    for (const value of [claims.email, url.href, "synthetic-authorization-code", "synthetic-google-access",
+      "synthetic-google-refresh", token, "access_denied", "synthetic-provider-error", "private-provider-detail"]) {
+      if (typeof value === "string") expect(logged.join(" ")).not.toContain(value);
+    }
+    return response;
+  } finally {
+    vi.mocked(fetch).mockImplementation(async () => { throw new Error("Unexpected network request"); });
+    for (const spy of spies) spy.mockRestore();
+  }
+}
+const ownerClaims = { sub: "synthetic-subject", name: "Synthetic owner", email: "owner@example.invalid", email_verified: true };
+async function createOwner() {
+  const links: string[] = [];
+  const auth = betterAuth(createAuthOptions(config, database, async (_email, url) => { links.push(url); }));
+  expect((await auth.handler(request("owner@example.invalid", "192.0.2.101"))).status).toBe(200);
+  const response = await auth.handler(new Request(links[0]));
+  expect(cookieHeader(response)).toContain("session_token");
+  expect((await auth.handler(new Request(googleOrigin + "/api/auth/sign-out", {
+    method: "POST", headers: { cookie: cookieHeader(response), origin: googleOrigin },
+  }))).status).toBe(200);
+  return (await database.select().from(schema.user))[0].id;
+}
+
+describe.sequential("Google authorization-code sign-in", () => {
+  beforeEach(() => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => { throw new Error("Unexpected network request"); });
+  });
+  afterEach(() => { vi.mocked(fetch).mockRestore(); });
+
+  it("links the magic-link owner, signs out, signs in again and never stores Google tokens", async () => {
+    const owner = await createOwner();
+    const auth = betterAuth(createAuthOptions(googleConfig, database, async () => {}));
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await googleCallback(auth, ownerClaims);
+      expect(new URL(response.headers.get("location")!, googleOrigin).href).toBe(googleOrigin + "/");
+      expect(cookieHeader(response)).toContain("session_token");
+      expect(await database.select().from(schema.user)).toHaveLength(1);
+      const sessions = await database.select().from(schema.session);
+      expect(sessions).toHaveLength(1);
+      expect(sessions[0].userId).toBe(owner);
+      const accounts = await database.select().from(schema.account).where(eq(schema.account.providerId, "google"));
+      expect(accounts).toHaveLength(1);
+      expect(accounts[0]).toMatchObject({ userId: owner, accountId: ownerClaims.sub,
+        accessToken: null, refreshToken: null, idToken: null, accessTokenExpiresAt: null, refreshTokenExpiresAt: null });
+      expect((await auth.handler(new Request(googleOrigin + "/api/auth/sign-out", {
+        method: "POST", headers: { cookie: cookieHeader(response), origin: googleOrigin },
+      }))).status).toBe(200);
+    }
+  });
+  it.each([
+    ["other email", { ...ownerClaims, email: "other@example.invalid" }],
+    ["unverified email", { ...ownerClaims, email_verified: false }],
+    ["missing email", { ...ownerClaims, email: undefined }],
+  ])("refuses %s before creating a session, including previously linked subjects", async (_label, claims) => {
+    await createOwner();
+    const auth = betterAuth(createAuthOptions(googleConfig, database, async () => {}));
+    const assertRefused = async () => {
+      const result = await googleCallback(auth, claims);
+      expect(result.headers.get("location")).toContain("/sign-in?error=");
+      expect(cookieHeader(result)).not.toContain("session_token");
+      expect(await database.select().from(schema.session)).toHaveLength(0);
+      expect(await database.select().from(schema.user)).toHaveLength(1);
+    };
+    await assertRefused();
+    const linked = await googleCallback(auth, ownerClaims);
+    expect(cookieHeader(linked)).toContain("session_token");
+    await auth.handler(new Request(googleOrigin + "/api/auth/sign-out", {
+      method: "POST", headers: { cookie: cookieHeader(linked), origin: googleOrigin },
+    }));
+    await assertRefused();
+  });
+  it("refuses a verified email when no owner exists and does not create a user", async () => {
+    const auth = betterAuth(createAuthOptions(googleConfig, database, async () => {}));
+    const response = await googleCallback(auth, ownerClaims);
+    expect(response.headers.get("location")).toContain("/sign-in?error=");
+    expect(await database.select().from(schema.user)).toHaveLength(0);
+    expect(await database.select().from(schema.session)).toHaveLength(0);
+  });
+  it("refuses empty allowlists and cancellation without logging sensitive provider data", async () => {
+    await createOwner();
+    const auth = betterAuth(createAuthOptions(parseServerConfig({ ...environment, ...googleSettings }), database, async () => {}));
+    for (const cancelled of [false, true]) {
+      const response = await googleCallback(auth, ownerClaims, cancelled);
+      expect(response.headers.get("location")).toContain("/sign-in?error=");
+      expect(await database.select().from(schema.session)).toHaveLength(0);
+    }
+  });
+  it("refuses a token exchange failure without logging provider error text", async () => {
+    await createOwner();
+    const auth = betterAuth(createAuthOptions(googleConfig, database, async () => {}));
+    const response = await googleCallback(auth, ownerClaims, false, true);
+    expect(response.headers.get("location")).toContain("/sign-in?error=");
+    expect(await database.select().from(schema.session)).toHaveLength(0);
+    expect(await database.select().from(schema.user)).toHaveLength(1);
+  });
+  it.each([
+    { GOOGLE_CLIENT_ID: undefined }, { GOOGLE_CLIENT_ID: "" },
+    { GOOGLE_CLIENT_SECRET: undefined }, { GOOGLE_CLIENT_SECRET: "" },
+  ])("refuses Google start with incomplete configuration %j", async (missing) => {
+    const auth = betterAuth(createAuthOptions(parseServerConfig({ ...environment, ...googleSettings, ...missing }), database, async () => {}));
+    expect((await auth.handler(googleStart())).status).toBeGreaterThanOrEqual(400);
+  });
+  it.each(["/link-social", "/get-access-token", "/refresh-token", "/account-info", "/unlink-account"])("does not expose provider management at %s", async (path) => {
+    const auth = betterAuth(createAuthOptions(googleConfig, database, async () => {}));
+    const response = await auth.handler(new Request(googleOrigin + "/api/auth" + path, {
+      method: "POST", headers: { "content-type": "application/json", origin: googleOrigin },
+      body: JSON.stringify({ provider: "google" }),
+    }));
+    expect(response.status).toBe(404);
+  });
+  it.each([{ scopes: ["https://www.googleapis.com/auth/drive"] }, { additionalParams: { prompt: "none" } },
+    { requestSignUp: true }, { idToken: { token: "synthetic" } }])("refuses alternate Google start arguments %j", async (extra) => {
+    const auth = betterAuth(createAuthOptions(googleConfig, database, async () => {}));
+    expect((await auth.handler(googleStart(extra))).status).toBe(400);
   });
 });

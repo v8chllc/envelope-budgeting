@@ -1,13 +1,14 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 
 import { drizzleAdapter } from "@better-auth/drizzle-adapter";
-import { APIError, isAPIError } from "better-auth/api";
+import type { BetterAuthOptions } from "better-auth";
+import { APIError, createAuthMiddleware, isAPIError } from "better-auth/api";
 import { magicLink } from "better-auth/plugins";
 import { eq, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
 import * as schema from "../db/schema";
-import { isAllowedEmail, type ServerConfig } from "./config";
+import { googleSignInAvailable, isAllowedEmail, type ServerConfig } from "./config";
 import type { FailureLogger } from "./failure-logger";
 
 const tokenHash = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -43,13 +44,46 @@ export function createAuthOptions(
   deliver: (email: string, url: string) => Promise<void>,
   logFailure?: FailureLogger,
 ) {
+  const validateUserInfo: NonNullable<NonNullable<BetterAuthOptions["user"]>["validateUserInfo"]> = async ({ user, source }) => {
+    if (source.method !== "oauth" || source.oauth?.providerId !== "google") return;
+    const denied = { error: "sign_in_refused" };
+    if (!user.id || !user.email || user.emailVerified !== true || !isAllowedEmail(config, user.email)) return denied;
+    const [existing] = await database.select({ email: schema.user.email }).from(schema.user).where(eq(schema.user.id, user.id));
+    if (!existing || existing.email !== user.email) return denied;
+  };
+  // Every Google account write in the authorization-code flow carries its provider ID.
+  // The database adapter accepts null to clear nullable token columns.
+  const discardGoogleTokens = async (account: { providerId?: string }) => {
+    if (account.providerId !== "google") return;
+    return { data: { ...account, accessToken: null, refreshToken: null, idToken: null,
+      accessTokenExpiresAt: null, refreshTokenExpiresAt: null } };
+  };
   return {
     baseURL: new URL(config.BETTER_AUTH_URL).origin,
     secret: config.BETTER_AUTH_SECRET,
     database: drizzleAdapter(database, { provider: "pg", schema }),
     telemetry: { enabled: false },
     logger: { disabled: true },
-    onAPIError: { onError: (error: unknown) => {
+    socialProviders: googleSignInAvailable(config) ? {
+      google: {
+        clientId: config.GOOGLE_CLIENT_ID!,
+        clientSecret: config.GOOGLE_CLIENT_SECRET!,
+        disableSignUp: true,
+        prompt: "select_account" as const,
+        includeGrantedScopes: false,
+      },
+    } : {},
+    user: { validateUserInfo },
+    account: { storeAccountCookie: false },
+    // Explicit linking and token APIs are outside this identity-only sign-in flow.
+    disabledPaths: ["/link-social", "/get-access-token", "/refresh-token", "/account-info", "/unlink-account"],
+    hooks: { before: createAuthMiddleware(async (ctx) => {
+      if (ctx.path === "/sign-in/social" && ctx.body?.provider === "google" &&
+          (ctx.body.idToken || ctx.body.scopes || ctx.body.additionalParams || ctx.body.loginHint || ctx.body.requestSignUp)) {
+        throw new APIError("BAD_REQUEST", { message: "Unable to complete sign-in" });
+      }
+    }) },
+    onAPIError: { errorURL: "/sign-in", onError: (error: unknown) => {
       if (!isAPIError(error)) throw new APIError("INTERNAL_SERVER_ERROR", { message: "Authentication failed" });
     } },
     session: { expiresIn: 60 * 60 * 24 * 7, updateAge: 60 * 60 * 24 },
@@ -76,6 +110,7 @@ export function createAuthOptions(
       },
     } },
     databaseHooks: {
+      account: { create: { before: discardGoogleTokens }, update: { before: discardGoogleTokens } },
       session: {
         create: {
           before: async (session: { userId: string }) => {
