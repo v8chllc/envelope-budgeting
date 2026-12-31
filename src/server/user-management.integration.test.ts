@@ -209,3 +209,95 @@ it("enables an existing unrecorded account with no grant and denies all when own
   state.headers = owner.headers;
   expect(await getManagedUsers()).toBeNull();
 });
+
+it("cancellation wins when first sign-in pauses after the user access hook", async () => {
+  const owner = await signIn(ownerEmail);
+  await inviteUser(personEmail);
+  const oldLink = await requestLink(personEmail);
+  expect(oldLink).toBeTruthy();
+  const options = createAuthOptions(config, database, async () => {});
+  const reached = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const before = options.databaseHooks.user.create.before;
+  options.databaseHooks.user.create.before = async (user, context) => {
+    const result = await before(user, context);
+    reached.resolve();
+    await resume.promise;
+    return result;
+  };
+  const racingAuth = betterAuth(options);
+  const response = racingAuth.handler(new Request(oldLink!));
+  try {
+    await reached.promise;
+    state.headers = owner.headers;
+    expect(await cancelInvitation(personEmail)).toEqual({ ok: true });
+  } finally {
+    resume.resolve();
+    await response;
+  }
+  expect((await response).headers.has("set-cookie")).toBe(false);
+  expect(await database.select().from(schema.user).where(eq(schema.user.email, personEmail))).toEqual([]);
+  expect((await getManagedUsers())?.some(row => row.email === personEmail)).toBe(false);
+  expect(await inviteUser(personEmail)).toEqual({ ok: true });
+});
+
+it("disable wins when another sign-in pauses after the session access hook", async () => {
+  const owner = await signIn(ownerEmail);
+  await inviteUser(personEmail);
+  const person = await signIn(personEmail);
+  const [beforeSignIn] = await database.select({ lastSignInAt: schema.user.lastSignInAt })
+    .from(schema.user).where(eq(schema.user.id, person.userId));
+  const oldLink = await requestLink(personEmail);
+  expect(oldLink).toBeTruthy();
+
+  const options = createAuthOptions(config, database, async () => {});
+  const reached = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const before = options.databaseHooks.session.create.before;
+  options.databaseHooks.session.create.before = async (session, context) => {
+    const result = await before(session, context);
+    reached.resolve();
+    await resume.promise;
+    return result;
+  };
+  const racingAuth = betterAuth(options);
+  const response = racingAuth.handler(new Request(oldLink!));
+  try {
+    await reached.promise;
+    state.headers = owner.headers;
+    expect(await disableUser(personEmail)).toEqual({ ok: true });
+    expect(await enableUser(personEmail)).toEqual({ ok: true });
+  } finally {
+    resume.resolve();
+    await response;
+  }
+  expect((await response).headers.has("set-cookie")).toBe(false);
+  expect(await database.select().from(schema.session).where(eq(schema.session.userId, person.userId))).toEqual([]);
+  const [afterSignIn] = await database.select({ lastSignInAt: schema.user.lastSignInAt })
+    .from(schema.user).where(eq(schema.user.id, person.userId));
+  expect(afterSignIn).toEqual(beforeSignIn);
+});
+
+it("fails closed without propagating address-bearing query errors through page, server, MCP and delivery paths", async () => {
+  await signIn(ownerEmail);
+  await inviteUser(personEmail);
+  const person = await signIn(personEmail);
+  const key = (await createMcpKey(person.userId))!.key;
+
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  // Use a real PostgreSQL query failure in the isolated database. Drizzle's
+  // unsanitized exception would include the invited address as a parameter.
+  await pool.query("alter table user_access rename to user_access_test_hidden");
+  try {
+    await expect(HomePage()).rejects.toThrow(/^REDIRECT \/sign-in$/);
+    expect(await addFolder({ name: "Refused", parentFolderId: null })).toBeNull();
+    expect((await POST(mcpRequest(key))).status).toBe(401);
+    expect(await requestLink(personEmail)).toBeNull();
+    const expected = JSON.stringify({ event: "user_access_lookup_failure", errorCode: "USER_ACCESS_LOOKUP_FAILED" });
+    expect(log.mock.calls).toHaveLength(4);
+    expect(log.mock.calls.every(args => args.length === 1 && args[0] === expected)).toBe(true);
+  } finally {
+    await pool.query("alter table user_access_test_hidden rename to user_access");
+    log.mockRestore();
+  }
+});

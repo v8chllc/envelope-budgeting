@@ -4,7 +4,7 @@ import { eq, sql } from "drizzle-orm";
 import { session, user, userAccess, verification } from "../db/schema";
 import { isOwnerEmail, type ServerConfig } from "./config";
 import { getDatabase } from "./database";
-import { normalizeEmail } from "./user-access";
+import { lockEmailAccess, normalizeEmail } from "./user-access";
 
 export type UserStatus = "Owner" | "Invited" | "Active" | "Off";
 export type ManagedUser = {
@@ -50,7 +50,7 @@ export async function changeUserAccess(
 
   return getDatabase().transaction(async (tx): Promise<UserChangeResult> => {
     // Serialize management of a normalized address even before it has a grant.
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${email}, 0))`);
+    await lockEmailAccess(tx, email);
     const [account] = await tx.select({ id: user.id }).from(user)
       .where(sql`lower(${user.email}) = ${email}`).for("update");
     const [grant] = await tx.select({ enabled: userAccess.enabled }).from(userAccess).where(eq(userAccess.email, email)).for("update");
