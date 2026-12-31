@@ -5,8 +5,8 @@ import { SettingsFrame } from "../settings-frame";
 import { AccountsSettings } from "./accounts-settings";
 
 export default async function AccountsSettingsPage() {
-  await getPageAccess();
+  const { owner } = await getPageAccess();
   const [accounts, tags] = await Promise.all([getAccounts(), getTags()]);
   if (!accounts || !tags) redirect("/sign-in");
-  return <SettingsFrame tab="accounts"><AccountsSettings accounts={accounts} tags={tags} /></SettingsFrame>;
+  return <SettingsFrame tab="accounts" owner={owner}><AccountsSettings accounts={accounts} tags={tags} /></SettingsFrame>;
 }

@@ -5,8 +5,8 @@ import { SettingsFrame } from "../settings-frame";
 import { SavedRules } from "../saved-rules-view";
 
 export default async function NotesPage() {
-  await getPageAccess();
+  const { owner } = await getPageAccess();
   const snapshot = await getNotes();
   if (!snapshot) redirect("/sign-in");
-  return <SettingsFrame tab="notes"><SavedRules kind="notes" {...snapshot} /></SettingsFrame>;
+  return <SettingsFrame owner={owner} tab="notes"><SavedRules kind="notes" {...snapshot} /></SettingsFrame>;
 }

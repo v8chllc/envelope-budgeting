@@ -16,11 +16,14 @@ vi.mock("./database", () => ({ getDatabase: () => database }));
 vi.mock("./auth", () => ({ getAuth: () => state.auth, getSettingsAuth: () => state.auth }));
 vi.mock("./env", () => ({ getServerConfig: () => state.config }));
 vi.mock("next/headers", () => ({ headers: async () => state.headers }));
-vi.mock("next/navigation", () => ({ redirect: (url: string) => { throw new Error("REDIRECT " + url); } }));
+vi.mock("next/navigation", () => ({ redirect: (url: string) => { throw new Error("REDIRECT " + url); }, notFound: () => { throw new Error("NOT_FOUND"); }, useRouter: () => ({ refresh: () => {} }) }));
 vi.mock("nodemailer", () => ({ default: { createTransport: () => ({ sendMail: state.smtp }) } }));
 vi.mock("resend", () => ({ Resend: class { constructor() { throw new Error("Unexpected provider"); } } }));
 
 import HomePage from "../app/page";
+import UsersPage from "../app/settings/users/page";
+import CategoriesPage from "../app/settings/categories/page";
+import { renderToStaticMarkup } from "react-dom/server";
 import { signOut } from "../app/sign-out";
 import { POST } from "../app/api/mcp/route";
 import { addFolder, getBudgetTree } from "./budget-operations";
@@ -128,7 +131,11 @@ it("denies every nonowner action, preserves owner access and disallows stale ope
   expect(await disableUser("SECOND-OWNER@example.invalid")).toEqual({ ok: false, error: "invalid-action" });
   expect(await inviteUser(ownerEmail)).toEqual({ ok: false, error: "already-listed" });
   expect(await inviteUser(personEmail)).toEqual({ ok: true });
-  await signIn(personEmail);
+  const person = await signIn(personEmail);
+  await expect(UsersPage()).rejects.toThrow("NOT_FOUND");
+  await createMcpKey(person.userId);
+  await expect(UsersPage()).rejects.toThrow("NOT_FOUND");
+  expect(renderToStaticMarkup(await CategoriesPage())).not.toContain("/settings/users");
   const before = await database.select().from(schema.userAccess);
   for (const operation of [inviteUser, resendInvitation, cancelInvitation, disableUser, enableUser]) {
     expect(await operation(ownerEmail)).toBeNull();
@@ -137,6 +144,9 @@ it("denies every nonowner action, preserves owner access and disallows stale ope
   expect(await getManagedUsers()).toBeNull();
   expect(await database.select().from(schema.userAccess)).toEqual(before);
   state.headers = owner.headers;
+  await createMcpKey(owner.userId);
+  expect(renderToStaticMarkup(await CategoriesPage())).toContain("/settings/users");
+  expect(renderToStaticMarkup(await UsersPage())).toContain("Invite someone");
   expect(await resendInvitation(personEmail)).toEqual({ ok: false, error: "invalid-action" });
   expect(await cancelInvitation(personEmail)).toEqual({ ok: false, error: "invalid-action" });
   expect(await enableUser(personEmail)).toEqual({ ok: false, error: "invalid-action" });

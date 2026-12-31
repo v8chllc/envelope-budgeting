@@ -4,7 +4,7 @@ import { SettingsFrame } from "../settings-frame";
 import { BudgetSettings } from "./budget-settings";
 
 export default async function BudgetSettingsPage() {
-  const { session } = await getPageAccess();
+  const { session, owner } = await getPageAccess();
   const { fillsPerMonth } = await getFillsPerMonth(session.user.id);
-  return <SettingsFrame tab="budget"><BudgetSettings fillsPerMonth={fillsPerMonth} /></SettingsFrame>;
+  return <SettingsFrame owner={owner} tab="budget"><BudgetSettings fillsPerMonth={fillsPerMonth} /></SettingsFrame>;
 }

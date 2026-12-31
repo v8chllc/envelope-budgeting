@@ -23,7 +23,11 @@ are invalid. Configured owners and enabled invitations can sign in. One shared
 policy checks delivery, user creation, session creation, page and server access
 and MCP authentication. Each invitation grant has a generation that changes
 when access changes; links and sessions from old generations cannot be reused.
-Accounts retain the timestamp of their latest sign-in.
+Accounts retain the timestamp of their latest sign-in. Owners alone can
+manage access through Settings. Invitation delivery sends the sign-in page
+URL after persisting the grant. Cancelling an invitation or disabling an
+account revokes its outstanding verification links; disabling also removes
+sessions. Budget records and MCP keys are retained.
 Requests for disallowed addresses return the same accepted response as allowed
 addresses, preventing account enumeration.
 

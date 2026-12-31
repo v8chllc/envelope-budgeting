@@ -5,8 +5,8 @@ import { SettingsFrame } from "../settings-frame";
 import { SavedRules } from "../saved-rules-view";
 
 export default async function MappingsPage() {
-  await getPageAccess();
+  const { owner } = await getPageAccess();
   const snapshot = await getMappings();
   if (!snapshot) redirect("/sign-in");
-  return <SettingsFrame tab="mappings"><SavedRules kind="mappings" {...snapshot} /></SettingsFrame>;
+  return <SettingsFrame owner={owner} tab="mappings"><SavedRules kind="mappings" {...snapshot} /></SettingsFrame>;
 }
