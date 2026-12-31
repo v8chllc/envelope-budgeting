@@ -21,7 +21,8 @@ vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 import HomePage from "./page";
 import CardsHomePage from "./cards/page";
 import TransactionsPage from "./transactions/page";
-import { addAccount, addTransaction, getAccounts, editTransaction, deleteTransaction, saveBatch, undoBatch, getTransactions, getChangeLog } from "../server/ledger-operations";
+import AccountsPage from "./accounts/page";
+import { addAccount, addTag, getTags, getAccountsView, getBalances, addTransaction, getAccounts, editTransaction, deleteTransaction, saveBatch, undoBatch, getTransactions, getChangeLog } from "../server/ledger-operations";
 import SignInPage from "./sign-in/page";
 import OnboardingPage from "./onboarding/page";
 import ClaudePage from "./settings/claude/page";
@@ -658,7 +659,7 @@ describe.sequential("Transactions correction server operations", () => {
 
 it("gates every page through the shared page decision and authorizes credential mutations", async () => {
   const pages = [
-    HomePage, CardsHomePage, TransactionsPage, SettingsPage, CategoriesPage, CardsPage, MappingsPage, NotesPage, ClaudePage,
+    HomePage, CardsHomePage, TransactionsPage, AccountsPage, SettingsPage, CategoriesPage, CardsPage, MappingsPage, NotesPage, ClaudePage,
     () => UploadPage({ params: Promise.resolve({ id: "missing" }) }),
     () => ReconcilePage({ params: Promise.resolve({ id: "missing" }) }),
     () => CategorizePage({ params: Promise.resolve({ id: "missing" }) }),
@@ -694,4 +695,37 @@ it("gates every page through the shared page decision and authorizes credential 
   for (const page of [...pages, OnboardingPage]) await expect(page()).rejects.toThrow(/^REDIRECT \/sign-in$/);
   await expect(createKey()).rejects.toThrow(/^REDIRECT \/sign-in$/);
   await expect(replaceKey()).rejects.toThrow(/^REDIRECT \/sign-in$/);
+});
+
+
+it("reads the signed-in owner's account details and balances from the ledger and gates Accounts", async () => {
+  expect(await getAccountsView()).toBeNull();
+  await expect(AccountsPage()).rejects.toThrow(/^REDIRECT \/sign-in$/);
+  await signIn();
+  expect(renderToStaticMarkup(await AccountsPage())).toContain("No accounts yet");
+  await addTag({ name: "Example tag" });
+  const [tag] = (await getTags())!;
+  expect(await addAccount({ name: "Example Bank", kind: "checking", tagId: tag.id, minimumBalanceCents: 5000 })).toEqual({ ok: true });
+  expect(await addAccount({ name: "Example Cash", kind: "cash" })).toEqual({ ok: true });
+  const accounts = (await getAccounts())!;
+  const bank = accounts.find(account => account.name === "Example Bank")!;
+  const cash = accounts.find(account => account.name === "Example Cash")!;
+  const input = { accountId: bank.id, kind: "income" as const, date: "2026-12-18", payee: "Example", amountCents: 6000, source: "mcp", lines: [{ envelopeId: null, amountCents: 6000 }], cleared: true };
+  expect(await addTransaction(input)).toMatchObject({ ok: true });
+  expect(await addTransaction({ ...input, kind: "transfer", amountCents: -2000, otherAccountId: cash.id, lines: [], cleared: false })).toMatchObject({ ok: true });
+  await pool.query(`insert into "user" (id, name, email) values ('other-owner','Example','other@example.invalid');
+    insert into budget_account (id, user_id, name, kind) values ('other-bank','other-owner','Other bank','checking');`);
+  const view = (await getAccountsView())!;
+  const balances = (await getBalances())!;
+  expect(view.accounts.map(({ id, balanceCents, clearedBalanceCents }) => ({ accountId: id, balanceCents, clearedBalanceCents }))).toEqual(balances.accounts);
+  expect(view.totalCents).toBe(BigInt(6000));
+  expect(view.accounts).toContainEqual(expect.objectContaining({
+    id: bank.id, tag: { name: "Example tag", primary: true }, minimumBalanceCents: 5000, balanceCents: 4000, clearedBalanceCents: 6000,
+  }));
+  const html = renderToStaticMarkup(await AccountsPage());
+  expect(html).toContain("$10.00 below minimum");
+  expect(html).not.toContain("Other bank");
+  state.config = parseServerConfig({ ...environment, AUTH_EMAIL_ALLOWLIST: "" });
+  expect(await getAccountsView()).toBeNull();
+  await expect(AccountsPage()).rejects.toThrow(/^REDIRECT \/sign-in$/);
 });

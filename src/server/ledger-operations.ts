@@ -9,6 +9,10 @@ export async function getAccounts() {
   const session = await getSettingsSession();
   return session ? db.getAccounts(session.user.id) : null;
 }
+export async function getAccountsView() {
+  const session = await getSettingsSession();
+  return session ? db.getAccountsView(session.user.id) : null;
+}
 export async function getTags() {
   const session = await getSettingsSession();
   return session ? db.getTags(session.user.id) : null;

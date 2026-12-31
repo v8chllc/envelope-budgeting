@@ -720,3 +720,28 @@ export async function readBalanceDetails(tx: LedgerWriteTransaction, userId: str
 export async function getBalances(userId: string) {
   return readLedger(async (tx) => (await readBalanceDetails(tx, userId)).balances);
 }
+
+
+export async function getAccountsView(userId: string) {
+  return readLedger(async (tx) => {
+    const details = await readBalanceDetails(tx, userId);
+    const minimums = await tx.select({ id: budgetAccount.id, minimumBalanceCents: budgetAccount.minimumBalanceCents })
+      .from(budgetAccount).where(eq(budgetAccount.userId, userId));
+    const byAccount = new Map(minimums.map(row => [row.id, row.minimumBalanceCents]));
+    const balances = new Map(details.balances.accounts.map(row => [row.accountId, row]));
+    const tags = new Map(details.tags.map((row, index) => [row.tagId, { name: row.name, primary: index === 0 }]));
+    return {
+      accounts: details.accounts.map(account => ({
+        id: account.id,
+        name: account.name,
+        kind: account.kind,
+        tag: account.tagId === null ? null : tags.get(account.tagId) ?? null,
+        balanceCents: balances.get(account.id)!.balanceCents,
+        clearedBalanceCents: balances.get(account.id)!.clearedBalanceCents,
+        minimumBalanceCents: byAccount.get(account.id) ?? null,
+      })),
+      totalCents: details.overall.accountsCents,
+    };
+  });
+}
+export type AccountsViewData = Awaited<ReturnType<typeof getAccountsView>>;
