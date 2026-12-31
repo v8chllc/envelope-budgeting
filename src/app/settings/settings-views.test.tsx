@@ -42,11 +42,13 @@ describe("Settings rendering", () => {
     }
   });
 
-  it("renders the specified unsorted category fixture in tree order with depths and folder options", () => {
+  it("renders the full category tree in order without arrows, with depth indentation and folder options", () => {
     const html = renderToStaticMarkup(<CategoriesView folders={folders} envelopes={envelopes} />);
     const rows = [...html.matchAll(/<tr[^>]*data-depth="(\d+)"[^>]*>(.*?)<\/tr>/g)];
-    expect(rows.map((match) => text(match[2]).replace(/Edit$/, ""))).toEqual(["▾ Business", "▾ Food", "▾ Archive", "Dining", "Groceries", "Hosting"]);
+    expect(rows.map((match) => text(match[2]).replace(/Edit$/, ""))).toEqual(["Business", "Food", "Archive", "Dining", "Groceries", "Hosting"]);
     expect(rows.map((match) => Number(match[1]))).toEqual([0, 0, 1, 1, 1, 0]);
+    expect(rows.map((match) => match[2].match(/padding-inline-start:(\d+)(?:px)?/)?.[1])).toEqual(["0", "0", "24", "24", "24", "0"]);
+    expect(rows.every((match) => (match[2].match(/<button/g) ?? []).length === 1)).toBe(true);
     expect(selectOptions(html, "add-folder")).toEqual(["Top level", "Business", "Food", "Food › Archive"]);
   });
 

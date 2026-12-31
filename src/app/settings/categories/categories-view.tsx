@@ -60,7 +60,7 @@ export function CategoriesView({ folders, envelopes, editing, editingSnapshot, a
           const resolvedParentId = parentId === undefined ? editingSnapshot?.parentId ?? null : parentId;
           return <tr key={`${row.kind}:${row.id}`} data-depth={row.depth} className="border-t border-slate-100">
             {selected ? <td colSpan={2} className="p-3"><CategoryEditForm key={`${row.kind}:${row.id}`} item={{ ...row, parentId: resolvedParentId }} folders={folders} error={editError} pending={pending} onSubmit={onSave} onDelete={onDelete} onCancel={onCancel} /></td> : <>
-              <td className="px-5 py-4"><span style={{ paddingInlineStart: row.depth * 24 }}>{row.kind === "folder" ? "▾ " : ""}{row.name}</span></td>
+              <td className="px-5 py-4"><span style={{ paddingInlineStart: row.depth * 24 }}>{row.name}</span></td>
               <td className="px-5 py-3 text-right"><button type="button" className="font-medium text-indigo-700 hover:text-indigo-900 disabled:opacity-60" disabled={pending} onClick={() => onEdit?.({ kind: row.kind, id: row.id })}>Edit</button></td>
             </>}
           </tr>;
