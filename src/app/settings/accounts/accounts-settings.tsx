@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useId, useRef, useState, useTransition, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { money } from "@/lib/run-format";
 import { parseCents } from "@/lib/transformers/shared";
@@ -18,6 +18,7 @@ export function AccountsSettings({ accounts, tags }: { accounts: Account[]; tags
   const [editor, setEditor] = useState<{ account?: Account } | null>(null);
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
+  const [refreshing, startRefresh] = useTransition();
   const busy = useRef(false);
   const modal = useRef<HTMLDialogElement>(null);
   const cancelDelete = useRef<HTMLButtonElement>(null);
@@ -27,6 +28,7 @@ export function AccountsSettings({ accounts, tags }: { accounts: Account[]; tags
   const tagNames = new Map(tags.map(tag => [tag.id, tag.name]));
 
   function openEditor(account?: Account) {
+    if (busy.current || refreshing) return;
     setEditor({ account });
     setError("");
   }
@@ -51,7 +53,7 @@ export function AccountsSettings({ accounts, tags }: { accounts: Account[]; tags
       if (deleting) closeConfirmation();
       if (result && "ok" in result) {
         closeEditor();
-        router.refresh();
+        startRefresh(() => router.refresh());
       } else {
         setError(result?.error ?? "Refresh the page and try again.");
       }
@@ -86,8 +88,9 @@ export function AccountsSettings({ accounts, tags }: { accounts: Account[]; tags
   return <section className="space-y-4 text-sm">
     <div className="flex flex-wrap items-center justify-between gap-4">
       <p className="text-gray-500">Accounts hold your money. An account can be deleted only when no transaction or card uses it.</p>
-      {!editor && <button type="button" className={primaryButton} onClick={() => openEditor()}>Add account</button>}
+      {!editor && <button type="button" className={primaryButton} disabled={pending || refreshing} onClick={() => openEditor()}>Add account</button>}
     </div>
+    {refreshing && <p role="status" className="text-gray-500">Refreshing accounts…</p>}
     {editor && <form key={selected?.id ?? "new"} aria-label={selected ? "Edit account" : "Add account"} method="post" onSubmit={submit} className="space-y-4 rounded-lg border border-gray-200 bg-white p-5">
       <h2 className="font-semibold">{selected ? "Edit account" : "Add account"}</h2>
       <div className="grid gap-4 lg:grid-cols-[minmax(0,474fr)_minmax(0,200fr)_minmax(0,200fr)_minmax(0,220fr)]">
@@ -143,7 +146,7 @@ export function AccountsSettings({ accounts, tags }: { accounts: Account[]; tags
           <div role="cell" className="hidden text-gray-500 tabular-nums lg:block">{minimum ?? "—"}</div>
           <div role="cell" className="row-start-2 text-xs text-gray-500 wrap-anywhere lg:hidden">{kinds[account.kind]} · {tagName ?? "Untagged"}{minimum === null ? "" : ` · Minimum ${minimum}`}</div>
           <div role="cell" className="col-start-2 row-span-2 row-start-1 justify-self-start lg:col-start-auto lg:row-span-1 lg:row-start-auto">
-            <button type="button" aria-label={`Edit ${account.name}`} className={secondaryButton} disabled={pending} onClick={() => openEditor(account)}>Edit</button>
+            <button type="button" aria-label={`Edit ${account.name}`} className={secondaryButton} disabled={pending || refreshing} onClick={() => openEditor(account)}>Edit</button>
           </div>
         </div>;
       })}
