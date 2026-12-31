@@ -2,7 +2,7 @@
 
 A personal envelope-budgeting web app.
 
-The app provides magic-link sign-in, MCP key onboarding, MCP read and write access,
+The app provides magic-link and optional Google sign-in, MCP key onboarding, MCP read and write access,
 a server session gate, Budget showing envelope balances against dated targets, Settings for a folder/category tree and cards, issuer-export Upload, a Cards screen showing each
 card's latest run, Reconcile with saved ticks and an editable balance, Categorize
 with saved category choices and optional remembered payee mappings, and a Split
@@ -71,7 +71,7 @@ never contact Resend, Neon or Vercel. Browser end-to-end journeys exercise the
 seeded Budget screens, Cards, Upload through Split, and Reset using Chromium and Mailpit.
 
 Commit generated migrations with schema changes. Regeneration must leave
-`drizzle/` unchanged. A build works without any of the seven production settings
+`drizzle/` unchanged. A build works without production settings
 and never migrates a database. CI runs the same install, lint, type, unit,
 migration, integration, browser and build commands on pull requests and pushes
 to `main`.
@@ -311,7 +311,20 @@ Run `pnpm dev` through mise and open `/sign-in` in a signed-out browser:
    The field and submit button remain visible. Wait for the limit window to
    expire before further sign-in requests.
 
-Compare these three states with the sign-in design. Rendering tests verify the
+4. **Sign-in error:** open `/sign-in?error=example` and check that one generic
+   error appears and the email form remains usable.
+5. **Google option:** set both `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`
+   to made-up values in the local environment, restart the app and open
+   `/sign-in` at desktop and phone widths. Both methods should appear and
+   be keyboard accessible. Use the browser suite for the Google start
+   journey, which intercepts the provider navigation. Do not submit synthetic
+   credentials to Google. Remove either value and restart to hide the button.
+
+Google integration tests substitute synthetic provider responses locally. The
+[deployment guide](docs/deployment.md#google-sign-in--sponsor-only) covers
+real provider setup, which is the sponsor's responsibility.
+
+Compare these states with the sign-in design. Rendering tests verify the
 exact text; visual design acceptance is a sponsor judgement before merge.
 
 ## Inspect Settings

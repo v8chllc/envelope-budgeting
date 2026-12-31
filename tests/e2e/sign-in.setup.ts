@@ -35,7 +35,10 @@ async function signInThroughMailpit(page: Page) {
   const previous = new Set((await messages()).map((message) => message.ID));
   await page.goto("/sign-in");
   await page.getByLabel("Email address").fill(browserEmail);
-  await page.getByRole("button", { name: "Email me a sign-in link" }).click();
+  await page.getByLabel("Email address").press("Tab");
+  const emailButton = page.getByRole("button", { name: "Email me a sign-in link" });
+  await expect(emailButton).toBeFocused();
+  await emailButton.press("Enter");
   await expect(page.getByRole("status")).toContainText("check your inbox");
   let id: string | undefined;
   await expect.poll(async () => {
@@ -58,6 +61,34 @@ async function signInThroughMailpit(page: Page) {
     throw new Error("Unable to redeem local Mailpit sign-in link.");
   }
 }
+
+test("Google and email sign-in are keyboard accessible at desktop and phone widths", async ({ page }) => {
+  // The browser may reach the real local auth start, but never the real provider.
+  await page.route("https://accounts.google.com/**", async (route) => {
+    await route.fulfill({ status: 200, body: "Synthetic Google account chooser", contentType: "text/plain" });
+  });
+  for (const viewport of [{ width: 1280, height: 832 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    await page.goto("/sign-in?error=synthetic-provider-error");
+    const google = page.getByRole("button", { name: "Continue with Google" });
+    const email = page.getByLabel("Email address");
+    const sendLink = page.getByRole("button", { name: "Email me a sign-in link" });
+    await expect(page.getByRole("region", { name: "Sign in" }).getByRole("alert")).toHaveText("We could not sign you in. Try again, or use a sign-in link.");
+    await expect(google).toBeVisible();
+    await expect(email).toBeVisible();
+    await expect(sendLink).toBeVisible();
+    await google.focus();
+    await google.press("Tab");
+    await expect(email).toBeFocused();
+    await email.press("Tab");
+    await expect(sendLink).toBeFocused();
+    await sendLink.press("Shift+Tab");
+    await email.press("Shift+Tab");
+    await expect(google).toBeFocused();
+    await google.press("Enter");
+    await expect(page.getByText("Synthetic Google account chooser")).toBeVisible();
+  }
+});
 
 test("sign in through Mailpit with a seeded key", async ({ page }) => {
   const sessionsBefore = await demoOwnerSessionCount();

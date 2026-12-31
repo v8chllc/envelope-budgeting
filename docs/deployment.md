@@ -6,7 +6,7 @@ framework. Builds do not read production settings or run migrations.
 
 ## Production configuration
 
-Vercel provides these seven settings. Never put their values in documentation,
+Vercel provides these seven required settings. Never put their values in documentation,
 Git, screenshots, logs or a pull request:
 
 - `DATABASE_URL` — Neon direct, non-pooled PostgreSQL connection string.
@@ -19,6 +19,35 @@ Git, screenshots, logs or a pull request:
 
 Mailpit and test database settings are local-only. Production configuration
 fails closed if HTTPS, the sender, secret or Resend delivery is invalid.
+
+## Google sign-in — sponsor only
+
+Google sign-in is optional. Both `GOOGLE_CLIENT_ID` and
+`GOOGLE_CLIENT_SECRET` must be present for the Google button and provider to
+be enabled. Before merging the Google sign-in release:
+
+1. In the [Google Cloud Console](https://console.cloud.google.com/), create or
+   select a project, then configure Google Auth Platform branding and audience.
+   For a Google Workspace organization, choose Internal if available and
+   appropriate. Otherwise choose External and add the allowed Google account
+   as a test user while the app is in Testing. Request only basic identity
+   scopes: `openid`, `email` and `profile`.
+2. Under Google Auth Platform → Clients, create an OAuth client of type
+   **Web application**. Add this exact authorized redirect URI:
+   `https://budget.v8ch.com/api/auth/callback/google`.
+3. In the Vercel project's Production environment, set `GOOGLE_CLIENT_ID`
+   to the client ID and `GOOGLE_CLIENT_SECRET` to the client secret. Keep the
+   secret private. The canonical `BETTER_AUTH_URL` must be
+   `https://budget.v8ch.com`.
+4. Ensure the allowed address matches the primary Google account email and
+   has already signed in with a magic link. Google cannot create a new user.
+
+No database migration is required for Google sign-in. After the sponsor merges
+and the deployment is ready, open the production sign-in page signed out,
+choose **Continue with Google**, and select the allowed account. Confirm that
+the existing budget opens, sign out, and repeat Google sign-in. Cancel once
+and confirm the generic error and usable email form. Finally, redeem a magic
+link and sign out to confirm the alternate method still works.
 
 ## Production migrations — sponsor only
 

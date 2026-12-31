@@ -89,10 +89,28 @@ describe.sequential("exported page and sign-out server paths", () => {
     await expect(HomePage()).rejects.toThrow(/^REDIRECT \/sign-in$/);
     state.headers = new Headers({ cookie: "better-auth.session_token=invalid" });
     await expect(HomePage()).rejects.toThrow(/^REDIRECT \/sign-in$/);
-    const html = renderToStaticMarkup(await SignInPage());
+    const html = renderToStaticMarkup(await SignInPage({ searchParams: Promise.resolve({}) }));
     expect(html).toContain("Envelope Budgeting");
-    expect(html).toContain("Single-user app. Only the allowed address receives a link.");
-    expect(html).toContain("Sign in with a magic link");
+    expect(html).toContain("Single-user app. Only the allowed address can sign in.");
+    expect(html).toContain("Sign in");
+    expect(html).not.toContain("Continue with Google");
+  });
+  it.each([
+    [undefined, "synthetic-secret"], ["", "synthetic-secret"],
+    ["synthetic-client", undefined], ["synthetic-client", ""],
+    ["synthetic-client", "synthetic-secret"],
+  ])("renders Google only with both settings and keeps callback errors generic", async (id, secret) => {
+    state.config = parseServerConfig({ ...environment, GOOGLE_CLIENT_ID: id, GOOGLE_CLIENT_SECRET: secret });
+    const query = { error: "private-provider-error", error_description: "private-address@example.invalid" };
+    const html = renderToStaticMarkup(await SignInPage({ searchParams: Promise.resolve(query) }));
+    expect(html.includes("Continue with Google")).toBe(Boolean(id && secret));
+    expect(html.match(/role="alert"/g)).toHaveLength(1);
+    expect(html).toContain("We could not sign you in. Try again, or use a sign-in link.");
+    expect(html).not.toContain("private-provider-error");
+    expect(html).not.toContain("private-address");
+    expect(html).not.toContain("synthetic-secret");
+    expect(html).not.toContain("synthetic-client");
+    expect(html).toContain("Email me a sign-in link");
   });
   it("renders a real authenticated session and redirects the signed-in sign-in page", async () => {
     await signIn();
@@ -106,7 +124,7 @@ describe.sequential("exported page and sign-out server paths", () => {
     expect(html).toContain("Add a card in Settings, then upload its first export here.");
     expect(html).toMatch(/href="\/settings\/cards"[^>]*>Add a card<\/a>/);
     expect(html).toContain("Sign out");
-    await expect(SignInPage()).rejects.toThrow(/^REDIRECT \/$/);
+    await expect(SignInPage({ searchParams: Promise.resolve({}) })).rejects.toThrow(/^REDIRECT \/$/);
   });
   it("renders only the signed-in owner's Budget data", async () => {
     await signIn();
@@ -700,7 +718,7 @@ it("gates every page through the shared page decision and authorizes credential 
   await expect(replaceKey()).rejects.toThrow(/^REDIRECT \/sign-in$/);
   await signIn(false);
   for (const page of pages) await expect(page()).rejects.toThrow(/^REDIRECT \/onboarding$/);
-  await expect(SignInPage()).rejects.toThrow(/^REDIRECT \/onboarding$/);
+  await expect(SignInPage({ searchParams: Promise.resolve({}) })).rejects.toThrow(/^REDIRECT \/onboarding$/);
   expect(renderToStaticMarkup(await OnboardingPage())).toContain("Connect Claude to your budget");
 
   vi.mocked(revalidatePath).mockClear();
@@ -711,7 +729,7 @@ it("gates every page through the shared page decision and authorizes credential 
   expect(created.origin).toBe("http://localhost:3000");
   expect((await createKey()) === null).toBe(true);
   await expect(OnboardingPage()).rejects.toThrow(/^REDIRECT \/$/);
-  await expect(SignInPage()).rejects.toThrow(/^REDIRECT \/$/);
+  await expect(SignInPage({ searchParams: Promise.resolve({}) })).rejects.toThrow(/^REDIRECT \/$/);
   expect(renderToStaticMarkup(await HomePage())).toContain("No envelopes yet");
   const settings = renderToStaticMarkup(await ClaudePage());
   expect(settings.includes(created.key)).toBe(false);
