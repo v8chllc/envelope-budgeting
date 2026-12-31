@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, type ComponentProps } from "react";
+import { act, startTransition, Suspense, use, useState, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -126,4 +126,37 @@ it("confirms before deleting, keeps refused accounts listed, and refreshes after
   expect(operations.refresh).toHaveBeenCalledTimes(1);
   await render([]);
   expect(container.textContent).not.toContain("Example Bank");
+});
+
+it("keeps account actions disabled until a suspended refresh delivers the saved minimum", async () => {
+  let deliver!: (accounts: Account[]) => void;
+  const response = new Promise<Account[]>((resolve) => { deliver = resolve; });
+  function Harness() {
+    const [snapshot, setSnapshot] = useState<Account[] | Promise<Account[]>>([account]);
+    operations.refresh.mockImplementation(() => startTransition(() => setSnapshot(response)));
+    return <AccountsSettings accounts={snapshot instanceof Promise ? use(snapshot) : snapshot} tags={tags} />;
+  }
+
+  operations.editAccount.mockResolvedValue({ ok: true });
+  await act(async () => root.render(<Suspense fallback={<p>Loading</p>}><Harness /></Suspense>));
+  await click("Edit");
+  field("minimum").value = "500.00";
+  await save();
+
+  expect(container.textContent).toContain("$4,000.00");
+  expect(button("Edit").disabled).toBe(true);
+  expect(button("Add account").disabled).toBe(true);
+  await click("Edit");
+  await click("Add account");
+  expect(container.querySelector("form")).toBeNull();
+
+  await act(async () => deliver([{ ...account, minimumBalanceCents: 50000 }]));
+  expect(container.textContent).toContain("$500.00");
+  expect(button("Edit").disabled).toBe(false);
+  expect(button("Add account").disabled).toBe(false);
+  await click("Edit");
+  expect(field("minimum").value).toBe("500.00");
+  field("name").value = "Renamed";
+  await save();
+  expect(operations.editAccount).toHaveBeenLastCalledWith(account.id, expect.objectContaining({ name: "Renamed", minimumBalanceCents: 50000 }));
 });
