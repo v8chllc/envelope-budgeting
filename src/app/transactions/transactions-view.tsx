@@ -27,6 +27,15 @@ export function TransactionsView({ accounts, tags, transactions, batches, catego
   const router = useRouter();
   const [refreshing, startRefresh] = useTransition();
   const [editing, setEditing] = useState<string | null>(null);
+  const [expandedRows, setExpandedRows] = useState(new Set<string>());
+  function toggleLines(id: string) {
+    setExpandedRows((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
   const [batchId, setBatchId] = useState<string | null>(null);
   const [refusedBatch, setRefusedBatch] = useState<string | null>(null);
   const [account, setAccount] = useState("");
@@ -86,12 +95,7 @@ export function TransactionsView({ accounts, tags, transactions, batches, catego
               <th scope="row" aria-label={row.payee || (row.kind === "transfer" ? "Transfer" : "—")} className="px-2 py-3 font-medium"><span>{row.payee || (row.kind === "transfer" ? "Transfer" : "—")}</span>{refusedBatch === row.batchId && row.batchId && batchEdits[row.batchId]?.id === row.id && <div className="mt-0.5"><span className={badgeStyle + " border-amber-200 bg-amber-50 text-amber-800"}>Edited {new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "America/Chicago" }).format(batchEdits[row.batchId].at)}</span></div>}</th>
               <td className={`whitespace-nowrap px-2 py-3 tabular-nums ${row.amountCents > 0 ? "text-green-700" : ""}`}>{row.amountCents > 0 ? "+" : ""}{money(row.amountCents)}</td>
               <td className="px-2 py-3 text-gray-600">
-                {row.kind === "transfer" ? `Transfer ${row.amountCents > 0 ? "from" : "to"} ${accountNames.get(row.otherAccountId!) ?? "Unknown account"}` :
-                  row.lines.slice(0, row.lines.length > 2 ? 1 : 2).map((line) => <div key={line.position}>
-                    {line.envelopeId ? categoryPaths.get(line.envelopeId) ?? "Unknown category" : row.kind === "adjustment" ? "Adjustment, to Available" : "Available"}
-                    {row.lines.length > 1 && <span> {money(row.lines.every((item) => item.amountCents === 0 || Math.sign(item.amountCents) === Math.sign(row.amountCents)) ? Math.abs(line.amountCents) : line.amountCents)}</span>}
-                  </div>)}
-                {row.lines.length > 2 && <div className="text-gray-500">and {row.lines.length - 1} more lines</div>}
+                <TransactionLines row={row} accountNames={accountNames} categoryPaths={categoryPaths} expanded={expandedRows.has(row.id)} onToggle={() => toggleLines(row.id)} />
               </td>
               <td className="px-2 py-3">{row.tagId ? <span className={badgeStyle + (tags.length > 1 && row.tagId !== tags[0].id ? " border-gray-200 bg-gray-50 text-gray-600" : " border-indigo-100 bg-indigo-50 text-indigo-700")}>{tagNames.get(row.tagId) ?? "Unknown tag"}</span> : "—"}</td>
               <td className="px-2 py-3"><span aria-label={row.cleared ? "Cleared" : "Not cleared"} className={`inline-flex size-4 items-center justify-center rounded border text-xs ${row.cleared ? "border-indigo-600 bg-indigo-600 text-white" : "border-gray-300 bg-white"}`}>{row.cleared ? "✓" : ""}</span></td>
@@ -105,6 +109,24 @@ export function TransactionsView({ accounts, tags, transactions, batches, catego
         </div>}
     </>}
   </main>;
+}
+
+function TransactionLines({ row, accountNames, categoryPaths, expanded, onToggle }: {
+  row: Transaction; accountNames: Map<string, string>; categoryPaths: Map<string, string>; expanded: boolean; onToggle: () => void;
+}) {
+  if (row.kind === "transfer") return `Transfer ${row.amountCents > 0 ? "from" : "to"} ${accountNames.get(row.otherAccountId!) ?? "Unknown account"}`;
+  const hasHiddenLines = row.lines.length > 2;
+  const lines = hasHiddenLines && !expanded ? row.lines.slice(0, 1) : row.lines;
+  const absolute = row.lines.every((line) => line.amountCents === 0 || Math.sign(line.amountCents) === Math.sign(row.amountCents));
+  return <>
+    {lines.map((line) => <div key={line.position}>
+      {line.envelopeId ? categoryPaths.get(line.envelopeId) ?? "Unknown category" : row.kind === "adjustment" ? "Adjustment, to Available" : "Available"}
+      {row.lines.length > 1 && <span> {money(absolute ? Math.abs(line.amountCents) : line.amountCents)}</span>}
+    </div>)}
+    {hasHiddenLines && <button type="button" aria-expanded={expanded} className="font-medium text-indigo-700 underline-offset-2 hover:underline" onClick={onToggle}>
+      {expanded ? "Hide lines" : `and ${row.lines.length - 1} more lines`}
+    </button>}
+  </>;
 }
 
 function SourceBadge({ row }: { row: Transaction }) {
