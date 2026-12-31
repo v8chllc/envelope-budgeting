@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
-import { budgetTree } from "@/lib/budget-tree";
+import { useState, useSyncExternalStore } from "react";
+import { budgetTree, type TreeRow } from "@/lib/budget-tree";
 import { money } from "@/lib/run-format";
 import { targetStatus } from "@/lib/target-progress";
 import type { BudgetView } from "@/server/budget-view-db";
@@ -70,20 +70,72 @@ function CategoryRow({ category, tags, depth }: { category: Category; tags: Tag[
   </tr>;
 }
 
+const closedFoldersKey = "budget.closedFolders";
+
+function storedClosedFolders() {
+  try {
+    return window.localStorage.getItem(closedFoldersKey);
+  } catch {
+    return null;
+  }
+}
+
+// The server renders all folders open. The browser snapshot is read after hydration.
+function subscribeToStorage(callback: () => void) {
+  window.addEventListener("storage", callback);
+  return () => window.removeEventListener("storage", callback);
+}
+
+function parseClosedFolders(value: string | null): Set<string> {
+  try {
+    const ids: unknown = JSON.parse(value ?? "[]");
+    if (Array.isArray(ids) && ids.every((id) => typeof id === "string")) return new Set(ids);
+  } catch {
+    // An unreadable preference is equivalent to an absent one.
+  }
+  return new Set();
+}
+
 export function BudgetScreen({ budget }: { budget: BudgetView }) {
   const [selected, setSelected] = useState("");
+  const stored = useSyncExternalStore(subscribeToStorage, storedClosedFolders, () => null);
+  const [changedFolders, setChangedFolders] = useState<Set<string> | null>(null);
+  const closedFolders = changedFolders ?? parseClosedFolders(stored);
+  function updateClosedFolders(next: Set<string>) {
+    setChangedFolders(next);
+    try {
+      window.localStorage.setItem(closedFoldersKey, JSON.stringify([...next]));
+    } catch {
+      // Keep the controls usable when the browser disallows storage.
+    }
+  }
+  function toggleFolder(id: string) {
+    const next = new Set(closedFolders);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    updateClosedFolders(next);
+  }
   const visible = selected ? budget.envelopes.filter((item) => item.tagIds.includes(selected)) : budget.envelopes;
   const foldersById = new Map(budget.folders.map((folder) => [folder.id, folder]));
   const totals = new Map<string, bigint>();
+  const behindCounts = new Map<string, number>();
   for (const category of visible) {
+    const behind = targetStatus(category.target?.progress.expectedCents ?? null, category.balanceCents)?.onTrack === false;
     let folderId = category.folderId;
     while (folderId !== null && foldersById.has(folderId)) {
       totals.set(folderId, (totals.get(folderId) ?? BigInt(0)) + BigInt(category.balanceCents));
+      if (behind) behindCounts.set(folderId, (behindCounts.get(folderId) ?? 0) + 1);
       folderId = foldersById.get(folderId)!.parentFolderId;
     }
   }
   const folders = selected ? budget.folders.filter((folder) => totals.has(folder.id)) : budget.folders;
-  const rows = budgetTree(folders, visible);
+  const rows: TreeRow[] = [];
+  let closedDepth: number | null = null;
+  for (const row of budgetTree(folders, visible)) {
+    if (closedDepth !== null && row.depth > closedDepth) continue;
+    closedDepth = row.kind === "folder" && closedFolders.has(row.id) ? row.depth : null;
+    rows.push(row);
+  }
   const categoriesById = new Map(visible.map((item) => [item.id, item]));
   const filteredTag = budget.tags.find((tag) => tag.tagId === selected);
   const untagged = budget.envelopes.filter((item) => !item.tagIds.length);
@@ -115,6 +167,10 @@ export function BudgetScreen({ budget }: { budget: BudgetView }) {
           <option value="">All tags</option>
           {budget.tags.map((tag) => <option key={tag.tagId} value={tag.tagId}>{tag.name}</option>)}
         </select>
+        {budget.folders.length > 0 && <div className="flex items-center gap-3">
+          <button type="button" className="font-medium text-indigo-700 underline-offset-2 hover:underline" onClick={() => updateClosedFolders(new Set())}>Expand all</button>
+          <button type="button" className="font-medium text-indigo-700 underline-offset-2 hover:underline" onClick={() => updateClosedFolders(new Set(budget.folders.map((folder) => folder.id)))}>Collapse all</button>
+        </div>}
         <p className="text-gray-500">{filteredTag ? `Showing envelopes tagged ${filteredTag.name}. ${sharedNote(filteredTag)}` : "Envelopes in category order. Folders show their total."}</p>
       </div>
       <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white">
@@ -123,7 +179,7 @@ export function BudgetScreen({ budget }: { budget: BudgetView }) {
           <thead className="bg-gray-50 text-xs text-gray-500"><tr>{["Envelope", "Tags", "Cadence", "Due", "Balance of target", "Expected by today"].map((heading, index) =>
             <th scope="col" key={heading} className={`py-2.5 font-medium ${index === 0 ? "px-5" : "pr-2"}`}>{heading}</th>)}</tr></thead>
           <tbody>{rows.map((row) => row.kind === "folder" ? <tr key={`folder-${row.id}`} className="border-t border-gray-200 bg-gray-50 font-semibold">
-            <th scope="row" className="py-3 pr-2" style={{ paddingLeft: 20 + 28 * row.depth }}><span aria-hidden="true">▾ </span>{row.name}</th><td /><td /><td /><td className="py-3 tabular-nums">{money(totals.get(row.id) ?? BigInt(0))}</td><td />
+            <th scope="row" className="py-3 pr-2" style={{ paddingLeft: 20 + 28 * row.depth }}><button type="button" aria-expanded={!closedFolders.has(row.id)} onClick={() => toggleFolder(row.id)} className="inline-flex items-center gap-1 text-left underline-offset-2 hover:underline"><span aria-hidden="true">{closedFolders.has(row.id) ? "▸" : "▾"}</span>{row.name}</button></th><td /><td /><td /><td className="py-3 tabular-nums">{money(totals.get(row.id) ?? BigInt(0))}</td><td className="py-3 pr-5">{closedFolders.has(row.id) && behindCounts.has(row.id) && <span className={badgeStyle + " border-amber-200 bg-amber-50 text-amber-800"}>{behindCounts.get(row.id)} behind</span>}</td>
           </tr> : <CategoryRow key={`envelope-${row.id}`} category={categoriesById.get(row.id)!} tags={budget.tags} depth={row.depth} />)}</tbody>
         </table>
         {!rows.length && <p className="p-5 text-sm text-gray-500">No envelopes tagged {filteredTag?.name}.</p>}

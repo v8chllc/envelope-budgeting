@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { BudgetView } from "@/server/budget-view-db";
 import { BudgetScreen } from "./budget-screen";
 
@@ -26,6 +26,7 @@ const budget: BudgetView = {
   ],
 };
 beforeEach(() => {
+  localStorage.clear();
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -33,12 +34,13 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  vi.restoreAllMocks();
 });
 async function render(value = budget) {
   await act(async () => root.render(<BudgetScreen budget={value} />));
 }
 function row(name: string) {
-  return Array.from(container.querySelectorAll("tbody tr")).find((item) => item.querySelector("th")?.textContent?.trim().replace(/^▾ /, "") === name);
+  return Array.from(container.querySelectorAll("tbody tr")).find((item) => item.querySelector("th")?.textContent?.trim().replace(/^[▾▸]\s*/, "") === name);
 }
 
 it("shows available totals and target, no due date, and no target states", async () => {
@@ -89,4 +91,140 @@ it("renders a negative Available explanation and the empty budget route", async 
   expect(container.textContent).toContain("through Claude");
   expect(container.querySelector('a[href="/settings/categories"]')?.textContent).toBe("Add categories");
   expect(container.querySelector("table")).toBeNull();
+});
+
+function folderButton(name: string) {
+  return row(name)!.querySelector("button")!;
+}
+
+async function click(button: HTMLButtonElement) {
+  await act(async () => button.click());
+}
+
+async function clickAll(name: string) {
+  await click(Array.from(container.querySelectorAll("button")).find((button) => button.textContent === name)!);
+}
+
+function rowNames() {
+  return Array.from(container.querySelectorAll("tbody th")).map((header) => header.textContent?.replace(/^[▾▸]\s*/, ""));
+}
+
+const behindBudget: BudgetView = {
+  ...budget,
+  envelopes: [
+    { ...budget.envelopes[0], balanceCents: 20000, tagIds: ["biz"] },
+    { ...budget.envelopes[1], target: { ...target, envelopeId: "utilities" } },
+    ...budget.envelopes.slice(2),
+    { id: "untargeted", name: "Other bill", folderId: "home", balanceCents: 0, tagIds: [], target: null },
+    { id: "undated", name: "Undated", folderId: "other", balanceCents: 0, tagIds: [], target: budget.envelopes[1].target },
+  ],
+};
+
+it("discloses descendants while retaining nested state, ordering, totals and available balances", async () => {
+  await render();
+  const order = rowNames();
+  const original = container.textContent;
+  await click(folderButton("Food"));
+  expect(folderButton("Food").getAttribute("aria-expanded")).toBe("false");
+  expect(row("Groceries")).toBeUndefined();
+  await click(folderButton("Home"));
+  expect(folderButton("Home").getAttribute("aria-expanded")).toBe("false");
+  expect(rowNames()).toEqual(["Home", "Other", "Gifts", "Hosting"]);
+  expect(row("Home")?.textContent).toContain("$450.00");
+  expect(container.textContent).toContain("$495.00");
+  await click(folderButton("Home"));
+  expect(folderButton("Home").getAttribute("aria-expanded")).toBe("true");
+  expect(folderButton("Food").getAttribute("aria-expanded")).toBe("false");
+  await click(folderButton("Food"));
+  expect(rowNames()).toEqual(order);
+  expect(container.textContent).toEqual(original);
+});
+
+it("collapses and expands all folders, keeping top-level envelopes visible", async () => {
+  await render();
+  const order = rowNames();
+  await clickAll("Collapse all");
+  expect(rowNames()).toEqual(["Home", "Other", "Hosting"]);
+  await click(folderButton("Home"));
+  expect(folderButton("Food").getAttribute("aria-expanded")).toBe("false");
+  await clickAll("Expand all");
+  expect(rowNames()).toEqual(order);
+  expect(folderButton("Food").getAttribute("aria-expanded")).toBe("true");
+  await render({ ...budget, folders: [], envelopes: budget.envelopes.filter((item) => item.folderId === null) });
+  expect(container.querySelector("button")).toBeNull();
+});
+
+it("counts behind envelopes at every depth and keeps the count filtered while closed", async () => {
+  await render(behindBudget);
+  await clickAll("Collapse all");
+  expect(row("Home")?.textContent).toContain("2 behind");
+  expect(row("Other")?.textContent).not.toContain("behind");
+  expect(row("Home")?.textContent).toContain("$230.00");
+  const select = container.querySelector("select")!;
+  await act(async () => {
+    select.value = "biz";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(folderButton("Home").getAttribute("aria-expanded")).toBe("false");
+  expect(row("Home")?.textContent).toContain("1 behind");
+  expect(row("Home")?.textContent).toContain("$200.00");
+  await click(folderButton("Home"));
+  expect(row("Home")?.textContent).not.toContain("behind");
+  expect(row("Food")?.textContent).toContain("1 behind");
+  expect(folderButton("Food").getAttribute("aria-expanded")).toBe("false");
+});
+
+it("remembers closed folders on remount and leaves new folders open", async () => {
+  await render();
+  await click(folderButton("Home"));
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  await render({ ...budget, folders: [...budget.folders, { id: "new", name: "New", parentFolderId: null }] });
+  expect(folderButton("Home").getAttribute("aria-expanded")).toBe("false");
+  expect(folderButton("New").getAttribute("aria-expanded")).toBe("true");
+  expect(row("Food")).toBeUndefined();
+});
+
+it("falls back to open folders with malformed or blocked storage and keeps controls usable", async () => {
+  localStorage.setItem("budget.closedFolders", '{"invalid":true}');
+  await render();
+  expect(folderButton("Home").getAttribute("aria-expanded")).toBe("true");
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  vi.spyOn(window, "localStorage", "get").mockImplementation(() => { throw new Error("Storage blocked"); });
+  await render();
+  expect(folderButton("Home").getAttribute("aria-expanded")).toBe("true");
+  await click(folderButton("Home"));
+  expect(row("Food")).toBeUndefined();
+  await click(folderButton("Home"));
+  expect(row("Food")).toBeDefined();
+});
+
+it("applies bulk disclosure to folders hidden by the tag filter", async () => {
+  await render();
+  const select = container.querySelector("select")!;
+  await act(async () => {
+    select.value = "biz";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(row("Other")).toBeUndefined();
+  await clickAll("Collapse all");
+  await act(async () => {
+    select.value = "";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(folderButton("Other").getAttribute("aria-expanded")).toBe("false");
+  expect(row("Gifts")).toBeUndefined();
+  await clickAll("Expand all");
+  expect(folderButton("Other").getAttribute("aria-expanded")).toBe("true");
+  expect(row("Gifts")).toBeDefined();
+});
+
+it("keeps disclosure controls working when storage writes fail", async () => {
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("Storage blocked"); });
+  await render();
+  await clickAll("Collapse all");
+  expect(rowNames()).toEqual(["Home", "Other", "Hosting"]);
+  await clickAll("Expand all");
+  expect(row("Groceries")).toBeDefined();
 });
