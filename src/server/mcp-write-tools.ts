@@ -7,7 +7,7 @@ import { deleteFill, setFillsPerMonth } from "./fill-operations-db";
 import { removeCategoryTarget, setCategoryTarget, type TargetInput } from "./target-operations-db";
 import * as budget from "./budget-operations-db";
 import * as ledger from "./ledger-operations-db";
-import { uploadCardExport } from "./run-operations-db";
+import { setRowsEnvelope, setRowsOpen, uploadCardExport, type ReconcileResult } from "./run-operations-db";
 import type { LedgerActor } from "./ledger-write";
 
 const id = z.string();
@@ -52,6 +52,13 @@ async function toolResult(action: () => Promise<object | null>): Promise<CallToo
     // Never disclose unexpected exceptions or their database parameters.
     return refusal("Unable to process budget operation.");
   }
+}
+
+async function rowToolResult(action: () => Promise<ReconcileResult>): Promise<CallToolResult> {
+  return toolResult(async () => {
+    const result = await action();
+    return result && "ok" in result ? result : null;
+  });
 }
 
 export function registerWriteTools(server: McpServer, userId: string, keyId: string) {
@@ -191,6 +198,14 @@ export function registerWriteTools(server: McpServer, userId: string, keyId: str
       expectedChargesCents: z.number(), expectedCreditsCents: z.number(), replacesUploadId: id.nullable(),
     }), annotations,
   }, ({ cardId, csv, balanceCents, ...expected }) => toolResult(() => uploadCardExport(userId, cardId, csv, balanceCents, expected)));
+  server.registerTool("set_card_rows_open", {
+    description: "Open or close every selected row in the card's current upload in one save.",
+    inputSchema: z.strictObject({ cardId: id, rowIds: z.array(id), open: z.boolean() }), annotations,
+  }, ({ cardId, rowIds, open }) => rowToolResult(() => setRowsOpen(userId, cardId, rowIds, open)));
+  server.registerTool("set_card_rows_category", {
+    description: "Assign a category to every selected open row in the card's current upload. Optionally remember the payees for future uploads.",
+    inputSchema: z.strictObject({ cardId: id, rowIds: z.array(id), envelopeId: id, remember: z.boolean().optional() }), annotations,
+  }, ({ cardId, rowIds, envelopeId, remember }) => rowToolResult(() => setRowsEnvelope(userId, cardId, rowIds, envelopeId, remember)));
   server.registerTool("set_card_defaults", {
     description: "Set or clear a card's default paying account and tag.",
     inputSchema: identified.extend({ accountId: id.nullable(), tagId: id.nullable() }), annotations,
