@@ -437,6 +437,54 @@ Validation errors preserve the ledger refusal reason, and a missing record
 returns a not-found error. Successful settings, edit, delete, cleared-status
 and undo operations return `{ "ok": true }`.
 
+### Card uploads
+
+| Tool | Inputs and result |
+| --- | --- |
+| `get_cards` | No inputs. Returns the key owner's cards, each with `id`, `name`, `format`, `defaultAccountId`, `defaultTagId` and `upload`. |
+| `get_card_upload` | `cardId`. Returns the same card fields and `upload`, plus `rows` and `categoryTotals`. |
+| `upload_card_export` | `cardId`, `csv` (export text), `balanceCents`, `expectedRowCount`, `expectedChargesCents`, `expectedCreditsCents`, and `replacesUploadId` (an ID or null). Returns `{uploadId, rowCount}`. |
+| `set_card_rows_open` | `cardId`, `rowIds`, `open` (boolean). Returns `{ok: true}` after saving every selected row together. |
+| `set_card_rows_category` | `cardId`, `rowIds`, `envelopeId`, optional boolean `remember` (defaults to false). Returns `{ok: true}` after assigning every selected open row together. |
+
+The `upload` object contains `id`, `uploadedAt` (ISO timestamp), `balanceCents`,
+`openTotalCents`, `differenceCents`, `step` and `paymentRecorded` (boolean).
+Without an upload it is null, and the detail tool returns empty row and category
+total lists. Each row contains `id`, `date` (YYYY-MM-DD), `description`,
+`amountCents`, `open`, `envelopeId` (nullable), and `categorySource` (mapping,
+note or null). Rows follow Reconcile order. Each category total has
+`envelopeId` and `amountCents`; only open rows contribute, and zero totals are
+omitted as in Split.
+
+An upload converts the Amex or Chase export with the card's saved format and
+the app's usual mapping and note rules, with all rows initially closed. The
+caller supplies the expected converted row count, sum of positive charges and
+sum of negative credits (zero if none), all amounts in whole cents. Supply null
+for `replacesUploadId` only when there is no current upload. Supply its exact ID when replacing it. The export text, file name and extra columns are never stored or logged.
+
+Upload refusals are tool errors:
+
+- `Record not found.` for a missing or foreign card.
+- `Current upload does not match replacesUploadId.` if the replacement
+  precondition fails, including supplying an ID when no upload exists.
+- `Export totals do not match.` followed by all expected and actual row counts,
+  charge cents and credit cents when any differ.
+- `Export columns do not match the card format.` for wrong columns.
+- `Export contains no rows.` for an empty export.
+- `Export row <number> cannot be read.` for a bad row (data row number).
+- `Balance must be a safe whole number of cents.` for an invalid balance.
+- `Export exceeds 1047552 UTF-8 bytes.` for text beyond `MAX_EXPORT_BYTES`.
+
+Missing or foreign cards or categories, an empty selection, and a row outside
+the current upload are refused as `Record not found.`. Category assignment
+also refuses a selection containing a closed row. Remember creates or updates
+payee mappings using the same Categorize rules. Without it no mapping changes.
+All validation and changes to an upload are atomic, and a refusal leaves the
+existing upload unchanged. A successful row save clears its done state and
+preserves any recorded payment. Recording a payment is done in the app, on
+Split. The card upload and row tools do not write ledger transactions or
+change-log entries.
+
 ### Read tools
 
 - `get_accounts`, `get_categories`, `get_tags`, `get_balances`, and

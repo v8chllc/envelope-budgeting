@@ -158,6 +158,10 @@ it("preserves the six original read tools through the SDK client, matching exist
       "get_accounts", "get_balances", "get_batches", "get_card_upload", "get_cards", "get_categories", "get_category_targets", "get_fills", "get_fills_per_month", "get_tags", "get_transactions",
     ]);
     expect(readTools.every(tool => tool.annotations?.readOnlyHint && !tool.annotations.destructiveHint)).toBe(true);
+    expect(tools.filter(tool => /card|upload|payment|split/.test(tool.name)).map(tool => tool.name).sort()).toEqual([
+      "get_card_upload", "get_cards", "set_card_defaults", "set_card_rows_category", "set_card_rows_open", "upload_card_export",
+    ]);
+
     for (const [owner, client] of [["a", clientA], ["b", clientB]] as const) {
       expect(await data(client, "get_accounts")).toEqual(json(await ledger.getAccounts(owner)));
       expect(await data(client, "get_tags")).toEqual(json(await ledger.getTags(owner)));
