@@ -154,7 +154,7 @@ it("preserves the six original read tools through the SDK client, matching exist
     const tools = (await clientA.listTools()).tools;
     const readTools = tools.filter(tool => tool.name.startsWith("get_"));
     expect(readTools.map(tool => tool.name).sort()).toEqual([
-      "get_accounts", "get_balances", "get_batches", "get_categories", "get_category_targets", "get_fills", "get_fills_per_month", "get_tags", "get_transactions",
+      "get_accounts", "get_balances", "get_batches", "get_card_upload", "get_cards", "get_categories", "get_category_targets", "get_fills", "get_fills_per_month", "get_tags", "get_transactions",
     ]);
     expect(readTools.every(tool => tool.annotations?.readOnlyHint && !tool.annotations.destructiveHint)).toBe(true);
     for (const [owner, client] of [["a", clientA], ["b", clientB]] as const) {
@@ -179,6 +179,59 @@ it("preserves the six original read tools through the SDK client, matching exist
     expect((await getMcpKeyMetadata("b"))?.lastUsedAt?.getTime()).toBe(Date.parse("2000-01-01"));
     expect((await GET(request(a, "GET"))).status).toBe(405);
     expect((await DELETE(request(a, "DELETE"))).status).toBe(405);
+  } finally {
+    await clientA.close();
+    await clientB.close();
+  }
+});
+
+it("reads only owned cards and matches Cards, Reconcile and Split through upload states", async () => {
+  await database.insert(schema.card).values([
+    { id: "card-a", userId: "a", name: "Example Amex", format: "amex", defaultAccountId: "bank-a", defaultTagId: "tag-a" },
+    { id: "empty-a", userId: "a", name: "Example Chase", format: "chase" },
+    { id: "card-b", userId: "b", name: "Other card", format: "amex" },
+  ]);
+  const clientA = await connect(await requiredKey("a"));
+  const clientB = await connect(await requiredKey("b"));
+  const metadata = { id: "card-a", name: "Example Amex", format: "amex", defaultAccountId: "bank-a", defaultTagId: "tag-a" };
+  const empty = { id: "empty-a", name: "Example Chase", format: "chase", defaultAccountId: null, defaultTagId: null, upload: null };
+  try {
+    expect(await data(clientA, "get_cards")).toEqual([{ ...metadata, upload: null }, empty]);
+    expect(await data(clientB, "get_cards")).toEqual([{ id: "card-b", name: "Other card", format: "amex", defaultAccountId: null, defaultTagId: null, upload: null }]);
+    expect(await data(clientA, "get_card_upload", { cardId: "empty-a" })).toEqual({ ...empty, rows: [], categoryTotals: [] });
+    for (const cardId of ["card-b", "missing"]) await refused(clientA, "get_card_upload", { cardId }, "Record not found.");
+
+    await database.insert(schema.payeeMapping).values({ id: "mapping-a", userId: "a", text: "Example food", envelopeId: "food" });
+    await runs.loadRun("a", "card-a", "Date,Description,Amount\n12/01/2026,Example food,10.00\n12/02/2026,Example utility,2.00\n12/02/2026,Example refund,-2.00", 1000);
+    const initial = await runs.getReconcile("a", "card-a");
+    if (initial.kind !== "run") throw new Error("Expected upload");
+    const [utility, refund, food] = initial.rows;
+    expect(food.categorySource).toBe("mapping");
+    const check = async (step: string, paymentRecorded = false) => {
+      const home = (await runs.getCardsHome("a")).find(card => card.id === "card-a")!;
+      const latest = home.run!;
+      expect(latest.step).toBe(step);
+      const upload = { id: latest.id, uploadedAt: latest.uploadedAt, balanceCents: latest.balanceCents,
+        openTotalCents: latest.openTotalCents, differenceCents: latest.differenceCents, step, paymentRecorded };
+      const reconcile = await runs.getReconcile("a", "card-a");
+      const split = await runs.getSplit("a", "card-a");
+      if (reconcile.kind !== "run" || split.kind !== "run") throw new Error("Expected upload");
+      const rows = reconcile.rows.map(({ id, date, description, amountCents, open, envelopeId, categorySource }) =>
+        ({ id, date, description, amountCents, open, envelopeId, categorySource }));
+      const categoryTotals = split.categories.map(({ id, amountCents }) => ({ envelopeId: id, amountCents }));
+      expect(await data(clientA, "get_cards")).toEqual(json([{ ...metadata, upload }, empty]));
+      expect(await data(clientA, "get_card_upload", { cardId: "card-a" })).toEqual(json({ ...metadata, upload, rows, categoryTotals }));
+    };
+    await check("Reconcile");
+    for (const row of initial.rows) await runs.setRowOpen("a", "card-a", row.id, true);
+    await check("Categorize");
+    await runs.setRowEnvelope("a", "card-a", food.id, "food");
+    await runs.setRowsEnvelope("a", "card-a", [utility.id, refund.id], "utilities");
+    await check("Split ready");
+    await runs.markRunDone("a", "card-a", initial.run.id);
+    await check("Done");
+    expect(await runs.recordPayment("a", "card-a", initial.run.id, { accountId: "bank-a", tagId: "tag-a", date: "2026-12-03" })).toMatchObject({ ok: true });
+    await check("Done", true);
   } finally {
     await clientA.close();
     await clientB.close();

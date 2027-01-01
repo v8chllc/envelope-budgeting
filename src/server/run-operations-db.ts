@@ -66,19 +66,60 @@ function ownedRunRows<T extends { envelopeId: string | null; categorySource: str
     : row);
 }
 
+async function readCardRuns(tx: Transaction, userId: string, cardId?: string) {
+  const owned = and(eq(card.userId, userId), cardId === undefined ? undefined : eq(card.id, cardId));
+  const cards = (await tx.select({
+    id: card.id, name: card.name, format: card.format,
+    defaultAccountId: card.defaultAccountId, defaultTagId: card.defaultTagId,
+  }).from(card).where(owned)).sort(compareNames);
+  const runs = await tx.select(getTableColumns(run)).from(run).innerJoin(card, eq(run.cardId, card.id)).where(owned);
+  const rows = await tx.select(getTableColumns(runRow)).from(runRow).innerJoin(run, eq(runRow.runId, run.id))
+    .innerJoin(card, eq(run.cardId, card.id)).where(owned).orderBy(desc(runRow.date), asc(runRow.position));
+  const categoryIds = new Set((await tx.select({ id: envelope.id }).from(envelope).where(eq(envelope.userId, userId))).map(item => item.id));
+  return cards.map((selectedCard) => {
+    const latest = runs.find((item) => item.cardId === selectedCard.id);
+    if (!latest) return { card: selectedCard, run: null, rows: [] };
+    const ownedRows = ownedRunRows(rows.filter(row => row.runId === latest.id), categoryIds);
+    return { card: selectedCard, run: { ...latest, ...runState(latest, ownedRows.filter(row => row.open)) }, rows: ownedRows };
+  });
+}
+
 export async function getCardsHome(userId: string) {
   return getDatabase().transaction(async (tx) => {
     await tx.execute(sql`set transaction isolation level repeatable read, read only`);
-    const cards = (await tx.select({ id: card.id, name: card.name, format: card.format }).from(card).where(eq(card.userId, userId))).sort(compareNames);
-    const runs = await tx.select(getTableColumns(run)).from(run).innerJoin(card, eq(run.cardId, card.id)).where(eq(card.userId, userId));
-    const rows = await tx.select(getTableColumns(runRow)).from(runRow).innerJoin(run, eq(runRow.runId, run.id)).innerJoin(card, eq(run.cardId, card.id)).where(eq(card.userId, userId));
-    const categoryIds = new Set((await tx.select({ id: envelope.id }).from(envelope).where(eq(envelope.userId, userId))).map(item => item.id));
-    return cards.map((selectedCard) => {
-      const latest = runs.find((item) => item.cardId === selectedCard.id);
-      if (!latest) return { ...selectedCard, run: null };
-      const openRows = rows.filter((row) => row.runId === latest.id && row.open);
-      return { ...selectedCard, run: { ...latest, ...runState(latest, ownedRunRows(openRows, categoryIds)) } };
-    });
+    return (await readCardRuns(tx, userId)).map(({ card, run }) => ({ id: card.id, name: card.name, format: card.format, run }));
+  });
+}
+
+function cardUpload(latest: NonNullable<Awaited<ReturnType<typeof readCardRuns>>[number]["run"]> | null) {
+  if (!latest) return null;
+  const { id, uploadedAt, balanceCents, openTotalCents, differenceCents, step, recordedPaymentId } = latest;
+  return { id, uploadedAt, balanceCents, openTotalCents, differenceCents, step, paymentRecorded: recordedPaymentId !== null };
+}
+
+export async function getCardsForMcp(userId: string) {
+  return getDatabase().transaction(async (tx) => {
+    await tx.execute(sql`set transaction isolation level repeatable read, read only`);
+    return (await readCardRuns(tx, userId)).map(({ card, run }) => ({ ...card, upload: cardUpload(run) }));
+  });
+}
+
+export async function getCardUpload(userId: string, cardId: string) {
+  return getDatabase().transaction(async (tx) => {
+    await tx.execute(sql`set transaction isolation level repeatable read, read only`);
+    const [snapshot] = await readCardRuns(tx, userId, cardId);
+    if (!snapshot) return null;
+    const { card, run, rows } = snapshot;
+    const totals = splitTotals(rows.filter(row => row.open));
+    const { folders, envelopes } = await readOwnedBudgetTree(tx, userId);
+    const categoryTotals = budgetTree(folders, envelopes).filter(item => item.kind === "envelope")
+      .map(item => ({ envelopeId: item.id, amountCents: totals.get(item.id) ?? 0 })).filter(item => item.amountCents !== 0);
+    return {
+      ...card, upload: cardUpload(run),
+      rows: rows.map(({ id, date, description, amountCents, open, envelopeId, categorySource }) =>
+        ({ id, date, description, amountCents, open, envelopeId, categorySource })),
+      categoryTotals,
+    };
   });
 }
 
