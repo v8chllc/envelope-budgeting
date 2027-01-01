@@ -120,8 +120,11 @@ async function readCardRuns(tx: Transaction, userId: string, cardId?: string) {
   const owned = and(eq(card.userId, userId), cardId === undefined ? undefined : eq(card.id, cardId));
   const cards = (await tx.select({
     id: card.id, name: card.name, format: card.format,
-    defaultAccountId: card.defaultAccountId, defaultTagId: card.defaultTagId,
-  }).from(card).where(owned)).sort(compareNames);
+    defaultAccountId: budgetAccount.id, defaultTagId: tag.id,
+  }).from(card)
+    .leftJoin(budgetAccount, and(eq(card.defaultAccountId, budgetAccount.id), eq(budgetAccount.userId, userId)))
+    .leftJoin(tag, and(eq(card.defaultTagId, tag.id), eq(tag.userId, userId)))
+    .where(owned)).sort(compareNames);
   const runs = await tx.select(getTableColumns(run)).from(run).innerJoin(card, eq(run.cardId, card.id)).where(owned);
   const rows = await tx.select(getTableColumns(runRow)).from(runRow).innerJoin(run, eq(runRow.runId, run.id))
     .innerJoin(card, eq(run.cardId, card.id)).where(owned).orderBy(desc(runRow.date), asc(runRow.position));

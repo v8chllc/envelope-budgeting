@@ -243,6 +243,32 @@ it("reads only owned cards and matches Cards, Reconcile and Split through upload
   }
 });
 
+it("projects only accessible card default references in both read tools", async () => {
+  await database.insert(schema.card).values([
+    { id: "foreign-account", userId: "a", name: "A card", format: "amex", defaultAccountId: "bank-b", defaultTagId: "tag-a" },
+    { id: "foreign-tag", userId: "a", name: "B card", format: "chase", defaultAccountId: "bank-a", defaultTagId: "tag-b" },
+    { id: "own-defaults", userId: "a", name: "C card", format: "amex", defaultAccountId: "bank-a", defaultTagId: "tag-a" },
+    { id: "no-defaults", userId: "a", name: "D card", format: "amex" },
+  ]);
+  const client = await connect(await requiredKey("a"));
+  try {
+    const expected = [
+      { id: "foreign-account", name: "A card", format: "amex", defaultAccountId: null, defaultTagId: "tag-a", upload: null },
+      { id: "foreign-tag", name: "B card", format: "chase", defaultAccountId: "bank-a", defaultTagId: null, upload: null },
+      { id: "own-defaults", name: "C card", format: "amex", defaultAccountId: "bank-a", defaultTagId: "tag-a", upload: null },
+      { id: "no-defaults", name: "D card", format: "amex", defaultAccountId: null, defaultTagId: null, upload: null },
+    ];
+    const before = await snapshot(false);
+    expect(await data(client, "get_cards")).toEqual(expected);
+    for (const card of expected) {
+      expect(await data(client, "get_card_upload", { cardId: card.id })).toEqual({ ...card, rows: [], categoryTotals: [] });
+    }
+    expect(await snapshot(false)).toBe(before);
+  } finally {
+    await client.close();
+  }
+});
+
 it("uploads both issuer formats through MCP using the app conversion and automatic categories", async () => {
   await database.insert(schema.card).values([
     { id: "mcp-amex", userId: "a", name: "MCP Amex", format: "amex" },
