@@ -7,7 +7,8 @@ import { budgetTree, compareNames, envelopePath, folderPath } from "../lib/budge
 import { importAssignments, longestMappings, normalizeMatchText } from "../lib/category-matching";
 import { amex } from "../lib/transformers/amex";
 import { chase } from "../lib/transformers/chase";
-import { parseCents, type TransformResult } from "../lib/transformers/shared";
+import { fileTooLarge, MAX_EXPORT_BYTES } from "../lib/upload-limit";
+import { parseCents, type TransactionRow, type TransformResult } from "../lib/transformers/shared";
 import { getDatabase } from "./database";
 import { readOwnedBudgetTree } from "./budget-operations-db";
 import { addTransactionInWrite } from "./ledger-operations-db";
@@ -27,7 +28,28 @@ function runState(latest: { balanceCents: number; doneAt: Date | null }, rows: {
   return { openTotalCents, differenceCents, step };
 }
 
-export async function loadRun(userId: string, cardId: string, csv: string, balanceCents: number): Promise<LoadResult> {
+type UploadExpectations = {
+  expectedRowCount: number;
+  expectedChargesCents: number;
+  expectedCreditsCents: number;
+  replacesUploadId: string | null;
+};
+type SavedUpload = { uploadId: string; rowCount: number };
+type UploadResult = SavedUpload | { error: LoadError | string } | null;
+
+function checkUploadTotals(rows: TransactionRow[], expected: UploadExpectations): string | null {
+  let charges = BigInt(0), credits = BigInt(0);
+  for (const row of rows) {
+    if (row.amountCents > 0) charges += BigInt(row.amountCents);
+    else credits += BigInt(row.amountCents);
+  }
+  if (rows.length === expected.expectedRowCount &&
+      Number.isSafeInteger(expected.expectedChargesCents) && BigInt(expected.expectedChargesCents) === charges &&
+      Number.isSafeInteger(expected.expectedCreditsCents) && BigInt(expected.expectedCreditsCents) === credits) return null;
+  return `Export totals do not match. Expected row count: ${expected.expectedRowCount}, charges cents: ${expected.expectedChargesCents}, credits cents: ${expected.expectedCreditsCents}. Actual row count: ${rows.length}, charges cents: ${charges}, credits cents: ${credits}.`;
+}
+
+async function saveUpload(userId: string, cardId: string, csv: string, balanceCents: number, expected?: UploadExpectations): Promise<UploadResult> {
   if (typeof cardId !== "string") return null;
   if (!Number.isSafeInteger(balanceCents)) return { error: { kind: "balance_error" } };
   if (typeof csv !== "string") return { error: { kind: "columns_mismatch" } };
@@ -40,6 +62,12 @@ export async function loadRun(userId: string, cardId: string, csv: string, balan
       if (!selectedCard) return { error: { kind: "missing_card" } };
       const converted = selectedCard.format === "amex" ? amex(csv) : chase(csv);
       if (converted.kind !== "rows") return { error: converted };
+      if (expected) {
+        const [latest] = await tx.select({ id: run.id }).from(run).where(eq(run.cardId, cardId));
+        if ((latest?.id ?? null) !== expected.replacesUploadId) return { error: "Current upload does not match replacesUploadId." };
+        const mismatch = checkUploadTotals(converted.rows, expected);
+        if (mismatch) return { error: mismatch };
+      }
       const mappings = await tx.select(getTableColumns(payeeMapping)).from(payeeMapping)
         .innerJoin(envelope, eq(payeeMapping.envelopeId, envelope.id))
         .where(and(eq(payeeMapping.userId, userId), eq(envelope.userId, userId)));
@@ -53,10 +81,32 @@ export async function loadRun(userId: string, cardId: string, csv: string, balan
       for (const row of converted.rows) {
         await tx.insert(runRow).values({ id: randomUUID(), runId, ...row, ...assignments.get(row.position), open: false });
       }
-      return { ok: true };
+      return { uploadId: runId, rowCount: converted.rows.length };
     });
   } catch {
     throw new Error("Unable to load this export.");
+  }
+}
+
+export async function loadRun(userId: string, cardId: string, csv: string, balanceCents: number): Promise<LoadResult> {
+  const result = await saveUpload(userId, cardId, csv, balanceCents);
+  if (!result) return null;
+  if ("uploadId" in result) return { ok: true };
+  if (typeof result.error === "string") throw new Error("Unable to load this export.");
+  return { error: result.error };
+}
+
+export async function uploadCardExport(userId: string, cardId: string, csv: string, balanceCents: number, expected: UploadExpectations): Promise<SavedUpload | { error: string } | null> {
+  if (fileTooLarge(Buffer.byteLength(csv, "utf8"))) return { error: `Export exceeds ${MAX_EXPORT_BYTES} UTF-8 bytes.` };
+  const result = await saveUpload(userId, cardId, csv, balanceCents, expected);
+  if (!result || "uploadId" in result) return result;
+  if (typeof result.error === "string") return { error: result.error };
+  switch (result.error.kind) {
+    case "missing_card": return null;
+    case "balance_error": return { error: "Balance must be a safe whole number of cents." };
+    case "columns_mismatch": return { error: "Export columns do not match the card format." };
+    case "no_rows": return { error: "Export contains no rows." };
+    case "bad_row": return { error: `Export row ${result.error.row} cannot be read.` };
   }
 }
 

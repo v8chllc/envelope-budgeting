@@ -9,6 +9,7 @@ import * as schema from "@/db/schema";
 import { addCard, getBudgetTree, getCards } from "@/server/budget-operations-db";
 import { addNote, getMappings, getNotes } from "@/server/category-rules-db";
 import * as runs from "@/server/run-operations-db";
+import { MAX_EXPORT_BYTES } from "@/lib/upload-limit";
 import { saveFill } from "@/server/fill-operations-db";
 import * as ledger from "@/server/ledger-operations-db";
 import { createMcpKey, getMcpKeyMetadata, replaceMcpKey } from "@/server/mcp-keys-db";
@@ -235,6 +236,112 @@ it("reads only owned cards and matches Cards, Reconcile and Split through upload
   } finally {
     await clientA.close();
     await clientB.close();
+  }
+});
+
+it("uploads both issuer formats through MCP using the app conversion and automatic categories", async () => {
+  await database.insert(schema.card).values([
+    { id: "mcp-amex", userId: "a", name: "MCP Amex", format: "amex" },
+    { id: "app-amex", userId: "a", name: "App Amex", format: "amex" },
+    { id: "mcp-chase", userId: "a", name: "MCP Chase", format: "chase" },
+    { id: "app-chase", userId: "a", name: "App Chase", format: "chase" },
+  ]);
+  await database.insert(schema.payeeMapping).values({ id: "mapping", userId: "a", text: "Example shop", envelopeId: "food" });
+  expect(await addNote("a", { text: "Example refund", envelopeId: "utilities", amount: "-2", date: "2026-12-02" })).toEqual({ ok: true });
+  const client = await connect(await requiredKey("a"));
+  try {
+    const tool = (await client.listTools()).tools.find(tool => tool.name === "upload_card_export");
+    expect(tool?.annotations?.readOnlyHint).toBe(false);
+    for (const [format, csv] of [
+      ["amex", "Date,Description,Amount,Extra\n12/01/2026,Example shop,10.00,Ignored marker\n12/02/2026,Example refund,-2.00,Ignored marker"],
+      ["chase", "Transaction Date,Description,Amount,Extra\n12/01/2026,Example shop,-10.00,Ignored marker\n12/02/2026,Example refund,2.00,Ignored marker"],
+    ]) {
+      const before = await runs.loadRun("a", `app-${format}`, csv, 800);
+      expect(before).toEqual({ ok: true });
+      const result = await data(client, "upload_card_export", { cardId: `mcp-${format}`, csv, balanceCents: 800,
+        expectedRowCount: 2, expectedChargesCents: 1000, expectedCreditsCents: -200, replacesUploadId: null });
+      const fromApp = await runs.getReconcile("a", `app-${format}`);
+      const fromMcp = await runs.getReconcile("a", `mcp-${format}`);
+      if (fromApp.kind !== "run" || fromMcp.kind !== "run") throw new Error("Expected both uploads");
+      expect(result).toEqual({ uploadId: fromMcp.run.id, rowCount: 2 });
+      expect(fromMcp.run.balanceCents).toBe(fromApp.run.balanceCents);
+      const project = (rows: typeof fromApp.rows) => rows.map(({ position, date, description, amountCents, open, envelopeId, categorySource }) =>
+        ({ position, date, description, amountCents, open, envelopeId, categorySource }));
+      expect(project(fromMcp.rows)).toEqual(project(fromApp.rows));
+      expect(fromMcp.rows.map(row => [row.amountCents, row.open, row.envelopeId, row.categorySource])).toEqual([
+        [-200, false, "utilities", "note"], [1000, false, "food", "mapping"],
+      ]);
+    }
+    expect(await snapshot(false)).not.toContain("Ignored marker");
+  } finally {
+    await client.close();
+  }
+});
+
+it("refuses mismatched totals, replacement IDs, invalid exports and foreign cards without changing saved state", async () => {
+  await database.insert(schema.card).values([
+    { id: "card-a", userId: "a", name: "Example Amex", format: "amex" },
+    { id: "empty-a", userId: "a", name: "Empty Amex", format: "amex" },
+    { id: "card-b", userId: "b", name: "Other card", format: "amex" },
+  ]);
+  const client = await connect(await requiredKey("a"));
+  const csv = "Date,Description,Amount\n12/01/2026,Example shop,10.00\n12/02/2026,Example credit,-2.00";
+  const input = { cardId: "card-a", csv, balanceCents: 800, expectedRowCount: 2,
+    expectedChargesCents: 1000, expectedCreditsCents: -200, replacesUploadId: null as string | null };
+  const conflict = "Current upload does not match replacesUploadId.";
+  try {
+    await refused(client, "upload_card_export", { ...input, cardId: "card-b" }, "Record not found.");
+    await refused(client, "upload_card_export", { ...input, cardId: "missing" }, "Record not found.");
+    await refused(client, "upload_card_export", { ...input, cardId: "empty-a", replacesUploadId: "missing" }, conflict);
+    const first = await data(client, "upload_card_export", input);
+    const initial = await runs.getReconcile("a", "card-a");
+    if (initial.kind !== "run") throw new Error("Expected upload");
+    await runs.setRowOpen("a", "card-a", initial.rows[0].id, true);
+    await runs.setRowEnvelope("a", "card-a", initial.rows[0].id, "food");
+    await refused(client, "upload_card_export", input, conflict);
+    await refused(client, "upload_card_export", { ...input, replacesUploadId: "missing" }, conflict);
+    const replacing = { ...input, replacesUploadId: first.uploadId };
+    for (const expected of [
+      { expectedRowCount: 3, expectedChargesCents: 1000, expectedCreditsCents: -200 },
+      { expectedRowCount: 2, expectedChargesCents: 1001, expectedCreditsCents: -200 },
+      { expectedRowCount: 2, expectedChargesCents: 1000, expectedCreditsCents: -201 },
+    ]) {
+      await refused(client, "upload_card_export", { ...replacing, ...expected },
+        `Export totals do not match. Expected row count: ${expected.expectedRowCount}, charges cents: ${expected.expectedChargesCents}, credits cents: ${expected.expectedCreditsCents}. Actual row count: 2, charges cents: 1000, credits cents: -200.`);
+    }
+    await refused(client, "upload_card_export", { ...replacing, csv: "Date,Description" }, "Export columns do not match the card format.");
+    await refused(client, "upload_card_export", { ...replacing, csv: "Date,Description,Amount" }, "Export contains no rows.");
+    await refused(client, "upload_card_export", { ...replacing, csv: csv + "\n02/30/2026,Example invalid,1.00" }, "Export row 3 cannot be read.");
+    await refused(client, "upload_card_export", { ...replacing, csv: csv + "\n12/03/2026,bad\0description,1.00" }, "Export row 3 cannot be read.");
+    for (const balanceCents of [1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      await refused(client, "upload_card_export", { ...replacing, balanceCents }, "Balance must be a safe whole number of cents.");
+    }
+    const oversized = "Date,Description,Amount,Extra\n12/01/2026,Example,1," + "é".repeat(MAX_EXPORT_BYTES / 2);
+    expect(oversized.length).toBeLessThan(MAX_EXPORT_BYTES);
+    await refused(client, "upload_card_export", { ...replacing, csv: oversized }, `Export exceeds ${MAX_EXPORT_BYTES} UTF-8 bytes.`);
+    const boundary = "Date,Description,Amount,Extra\n12/01/2026,Example,1,".padEnd(MAX_EXPORT_BYTES, "x");
+    expect(await data(client, "upload_card_export", { ...input, cardId: "empty-a", csv: boundary,
+      balanceCents: 100, expectedRowCount: 1, expectedChargesCents: 100, expectedCreditsCents: 0 })).toEqual({
+      uploadId: expect.any(String), rowCount: 1,
+    });
+    await refused(client, "upload_card_export", { ...replacing,
+      csv: "Date,Description,Amount\n12/01/2026,Example,90071992547409.91\n12/02/2026,Example,0.02",
+      expectedChargesCents: Number.MAX_SAFE_INTEGER, expectedCreditsCents: 0 },
+      "Export totals do not match. Expected row count: 2, charges cents: 9007199254740991, credits cents: 0. Actual row count: 2, charges cents: 9007199254740993, credits cents: 0.");
+    const second = await data(client, "upload_card_export", replacing);
+    expect(second).toEqual({ uploadId: expect.any(String), rowCount: 2 });
+    expect(second.uploadId).not.toBe(first.uploadId);
+    const latest = await runs.getReconcile("a", "card-a");
+    if (latest.kind !== "run") throw new Error("Expected upload");
+    expect(latest.run.id).toBe(second.uploadId);
+    expect(latest.rows.every(row => !row.open && row.envelopeId === null)).toBe(true);
+    const concurrent = await Promise.all([1, 2].map(() => client.callTool({
+      name: "upload_card_export", arguments: { ...input, replacesUploadId: second.uploadId },
+    })));
+    expect(concurrent.filter(result => !result.isError)).toHaveLength(1);
+    expect(concurrent.filter(result => result.isError).map(result => result.content)).toEqual([[{ type: "text", text: conflict }]]);
+  } finally {
+    await client.close();
   }
 });
 

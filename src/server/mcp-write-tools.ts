@@ -7,6 +7,7 @@ import { deleteFill, setFillsPerMonth } from "./fill-operations-db";
 import { removeCategoryTarget, setCategoryTarget, type TargetInput } from "./target-operations-db";
 import * as budget from "./budget-operations-db";
 import * as ledger from "./ledger-operations-db";
+import { uploadCardExport } from "./run-operations-db";
 import type { LedgerActor } from "./ledger-write";
 
 const id = z.string();
@@ -183,6 +184,13 @@ export function registerWriteTools(server: McpServer, userId: string, keyId: str
     description: "Assign or remove a tag on a category.",
     inputSchema: z.strictObject({ envelopeId: id, tagId: id, assigned: z.boolean() }), annotations,
   }, ({ envelopeId, tagId, assigned }) => toolResult(() => ledger.setCategoryTag(userId, envelopeId, tagId, assigned, actor)));
+  server.registerTool("upload_card_export", {
+    description: "Upload a card export with expected converted row count, positive charges and negative credits in whole cents. Supply the current upload ID to replace it, or null for no current upload.",
+    inputSchema: z.strictObject({
+      cardId: id, csv: z.string(), balanceCents: z.number(), expectedRowCount: z.number(),
+      expectedChargesCents: z.number(), expectedCreditsCents: z.number(), replacesUploadId: id.nullable(),
+    }), annotations,
+  }, ({ cardId, csv, balanceCents, ...expected }) => toolResult(() => uploadCardExport(userId, cardId, csv, balanceCents, expected)));
   server.registerTool("set_card_defaults", {
     description: "Set or clear a card's default paying account and tag.",
     inputSchema: identified.extend({ accountId: id.nullable(), tagId: id.nullable() }), annotations,
