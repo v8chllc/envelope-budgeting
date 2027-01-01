@@ -8,6 +8,8 @@ import { getCategoryTargets } from "./target-operations-db";
 import { getBudgetTree } from "./budget-operations-db";
 import { getAccounts, getBalances, getBatches, getTags, getTransactions } from "./ledger-operations-db";
 
+import { getCardsForMcp, getCardUpload } from "./run-operations-db";
+
 const date = z.iso.date().refine((value) => !value.startsWith("0000-"));
 const transactionFilters = z.strictObject({
   accountId: z.string().optional().describe("Account ID, including either account on a transfer"),
@@ -17,9 +19,11 @@ const transactionFilters = z.strictObject({
   tagId: z.string().optional().describe("Transaction tag ID"),
 });
 
-async function readResult(read: () => Promise<unknown>): Promise<CallToolResult> {
+async function readResult(read: () => Promise<unknown>, notFound = false): Promise<CallToolResult> {
   try {
-    return { content: [{ type: "text", text: JSON.stringify(await read()) }] };
+    const result = await read();
+    if (notFound && result === null) return { isError: true, content: [{ type: "text", text: "Record not found." }] };
+    return { content: [{ type: "text", text: JSON.stringify(result) }] };
   } catch {
     // Database errors can include query parameters. Only a fixed error crosses MCP.
     return { isError: true, content: [{ type: "text", text: "Unable to read budget data." }] };
@@ -70,5 +74,12 @@ export function createReadMcpServer(userId: string) {
       (filters.categoryId === undefined || row.lines.some((line) => line.envelopeId === filters.categoryId)) &&
       (filters.tagId === undefined || row.tagId === filters.tagId));
   }));
+  server.registerTool("get_cards", {
+    description: "Read cards and current upload status.", inputSchema: z.strictObject({}), annotations,
+  }, () => readResult(() => getCardsForMcp(userId)));
+  server.registerTool("get_card_upload", {
+    description: "Read a card and its current upload rows and category totals.",
+    inputSchema: z.strictObject({ cardId: z.string() }), annotations,
+  }, ({ cardId }) => readResult(() => getCardUpload(userId, cardId), true));
   return server;
 }
