@@ -166,13 +166,15 @@ accounts or summarize transactions. The server includes these read-only tools:
 
 - `get_accounts`, `get_categories`, `get_tags`, `get_balances`, `get_batches`, `get_category_targets`,
   `get_fills`, `get_fills_per_month`
+- `get_cards` and `get_card_upload` (with `cardId`) read cards, current upload status, rows and category totals.
 - `get_transactions` with optional `accountId`, inclusive calendar dates
   `from` and `to`, `categoryId` (any transaction line), and `tagId` filters.
 
 Account, tag, batch, transaction, category and balance reads use the key owner's data.
 Amounts and balances are in whole cents. The server also supports transaction
 imports, reconciliation, entry and setup, including folder and category
-management and category merging. See the [MCP tools and safeguards](docs/budget-model.md#mcp-tools-and-safeguards).
+management, category merging and working card uploads through Split ready.
+Record card payments in the app. See the [MCP tools and safeguards](docs/budget-model.md#mcp-tools-and-safeguards).
 
 Open **Settings › Claude** to see when the key was created and last used.
 Choose **Replace key** and confirm to revoke the old key immediately. Copy the
