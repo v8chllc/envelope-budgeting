@@ -207,14 +207,23 @@ export async function getReconcile(userId: string, cardId: string) {
 }
 
 export async function setRowOpen(userId: string, cardId: string, rowId: string, open: boolean): Promise<ReconcileResult> {
-  if (typeof cardId !== "string" || typeof rowId !== "string" || typeof open !== "boolean") return { error: { kind: "not_found" } };
+  return setRowsOpen(userId, cardId, [rowId], open);
+}
+
+export async function setRowsOpen(userId: string, cardId: string, rowIds: string[], open: boolean): Promise<ReconcileResult> {
+  const notFound = { error: { kind: "not_found" } } as const;
+  if (typeof cardId !== "string" || !Array.isArray(rowIds) || typeof open !== "boolean") return notFound;
+  const ids = [...new Set(rowIds)];
+  if (!ids.length || ids.some(id => typeof id !== "string")) return notFound;
   try {
     return await getDatabase().transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(169883, 2)`);
-      const [latest] = await tx.select(getTableColumns(run)).from(run).innerJoin(card, eq(run.cardId, card.id)).where(and(eq(run.cardId, cardId), eq(card.userId, userId)));
-      if (!latest) return { error: { kind: "not_found" } };
-      const changed = await tx.update(runRow).set({ open }).where(and(eq(runRow.id, rowId), eq(runRow.runId, latest.id))).returning({ id: runRow.id });
-      if (!changed.length) return { error: { kind: "not_found" } };
+      const [latest] = await tx.select({ id: run.id }).from(run).innerJoin(card, eq(run.cardId, card.id)).where(and(eq(run.cardId, cardId), eq(card.userId, userId)));
+      if (!latest) return notFound;
+      const selected = and(eq(runRow.runId, latest.id), sql`${runRow.id} = any(${sql.param(ids)}::text[])`);
+      const matches = await tx.select({ id: runRow.id }).from(runRow).where(selected);
+      if (matches.length !== ids.length) return notFound;
+      await tx.update(runRow).set({ open }).where(selected);
       await tx.update(run).set({ doneAt: null }).where(eq(run.id, latest.id));
       return { ok: true };
     });
